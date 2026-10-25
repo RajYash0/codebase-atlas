@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { analyzeProject } from './projectAnalyzer';
+import { analyzeDependencies } from './dependencyAnalyzer';
 
 async function detectProjectTechnologies(): Promise<string[]> {
     const technologies: string[] = [];
@@ -183,6 +184,49 @@ const message = [
     );
 
     context.subscriptions.push(helloCommand);
+
+	const dependencyCommand = vscode.commands.registerCommand(
+    'codebase-atlas.analyzeDependencies',
+    async () => {
+        const dependencies = await analyzeDependencies();
+
+        const lines = [
+            'CODEBASE ATLAS — DEPENDENCY ANALYSIS',
+            '====================================',
+            '',
+            `Dependencies discovered: ${dependencies.length}`,
+            ''
+        ];
+
+        for (const dependency of dependencies) {
+            lines.push(
+                `${dependency.source}`,
+                `  └── ${dependency.target} (${dependency.type})`,
+                ''
+            );
+        }
+
+        if (dependencies.length === 0) {
+            lines.push(
+                'No local dependencies detected.',
+                'Check that your workspace is open and contains supported source files.'
+            );
+        }
+
+        const document = await vscode.workspace.openTextDocument({
+            content: lines.join('\n'),
+            language: 'plaintext'
+        });
+
+        await vscode.window.showTextDocument(document);
+
+        vscode.window.showInformationMessage(
+            `Codebase Atlas found ${dependencies.length} dependencies.`
+        );
+    }
+);
+
+context.subscriptions.push(dependencyCommand);
 }
 
 export function deactivate() {}

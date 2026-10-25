@@ -20,6 +20,10 @@
       {
         "command": "codebase-atlas.scanWorkspace",
         "title": "Codebase Atlas: Scan Workspace"
+      },
+      {
+        "command": "codebase-atlas.analyzeDependencies",
+        "title": "Codebase Atlas: Analyze Dependencies"
       }
     ]
   },
