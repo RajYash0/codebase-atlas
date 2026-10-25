@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { analyzeProject } from './projectAnalyzer';
 import { analyzeDependencies } from './dependencyAnalyzer';
+import { createGraphPanel } from './graphPanel';
 
 async function detectProjectTechnologies(): Promise<string[]> {
     const technologies: string[] = [];
@@ -227,6 +228,30 @@ const message = [
 );
 
 context.subscriptions.push(dependencyCommand);
+const graphCommand = vscode.commands.registerCommand(
+    'codebase-atlas.showArchitectureGraph',
+    async () => {
+        try {
+            const dependencies = await analyzeDependencies();
+
+            createGraphPanel(
+                context.extensionUri,
+                dependencies
+            );
+        } catch (error) {
+            console.error(
+                '[Codebase Atlas] Graph generation failed:',
+                error
+            );
+
+            vscode.window.showErrorMessage(
+                'Codebase Atlas: Failed to generate the architecture graph.'
+            );
+        }
+    }
+);
+
+context.subscriptions.push(graphCommand);
 }
 
 export function deactivate() {}

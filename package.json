@@ -24,6 +24,10 @@
       {
         "command": "codebase-atlas.analyzeDependencies",
         "title": "Codebase Atlas: Analyze Dependencies"
+      },
+      {
+        "command": "codebase-atlas.showArchitectureGraph",
+        "title": "Codebase Atlas: Show Architecture Graph"
       }
     ]
   },
