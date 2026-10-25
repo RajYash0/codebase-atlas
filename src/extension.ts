@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { analyzeProject } from './projectAnalyzer';
 
 async function detectProjectTechnologies(): Promise<string[]> {
     const technologies: string[] = [];
@@ -119,22 +120,38 @@ counts[extension] = (counts[extension] ?? 0) + 1;
 
             const workspaceName = workspaceFolders[0].name;
 
-            const message = [
+            const structure = await analyzeProject();
+
+const formatSection = (
+    title: string,
+    files: string[]
+): string[] => [
+    title,
+    '-'.repeat(title.length),
+    ...(files.length > 0
+        ? files.map(file => `  ${file}`)
+        : ['  None detected']),
+    ''
+];
+
+const message = [
     'CODEBASE ATLAS',
     '==============',
     '',
     `Workspace: ${workspaceName}`,
     `Files discovered: ${files.length}`,
     '',
+    ...formatSection('FRONTEND', structure.frontend),
+    ...formatSection('BACKEND', structure.backend),
+    ...formatSection('CONFIGURATION & BUILD', structure.configuration),
+    ...formatSection('TESTS', structure.tests),
+    ...formatSection('DOCUMENTATION', structure.documentation),
+    ...formatSection('OTHER FILES', structure.other),
     'DETECTED TECHNOLOGIES',
     '---------------------',
     ...(technologies.length > 0
-        ? technologies.map(technology => `- ${technology}`)
-        : ['No technologies detected.']),
-    '',
-    'FILE COUNTS',
-    '-----------',
-    summary || 'No files found.'
+        ? technologies.map(technology => `  ${technology}`)
+        : ['  None detected'])
 ].join('\n');
 
             // Display the results.
