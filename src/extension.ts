@@ -1,50 +1,100 @@
 import * as vscode from 'vscode';
+
 import { analyzeProject } from './projectAnalyzer';
 import { analyzeDependencies } from './dependencyAnalyzer';
 import { createGraphPanel } from './graphPanel';
 
-async function detectProjectTechnologies(): Promise<string[]> {
-    const technologies: string[] = [];
+import { detectRuntimeProjects } from './runtime/runtimeDetector';
+import { ProcessManager } from './runtime/processManager';
+import { RuntimeDashboardProvider } from './runtime/dashboardProvider';
 
-    // Find Node.js package manifests.
+import type {
+    RuntimeProject,
+    RuntimeStatus
+} from './runtime/runtimeTypes';
+
+let runtimeManager: ProcessManager | undefined;
+let runtimeDashboard: RuntimeDashboardProvider | undefined;
+
+/**
+ * Get a readable error message from an unknown error value.
+ */
+function getErrorMessage(error: unknown): string {
+    return error instanceof Error
+        ? error.message
+        : String(error);
+}
+
+/**
+ * Get the active workspace folder.
+ *
+ * This extension currently operates on the first workspace folder.
+ */
+function getWorkspaceFolder(): vscode.WorkspaceFolder | undefined {
+    return vscode.workspace.workspaceFolders?.[0];
+}
+
+/**
+ * Display a warning when no workspace is open.
+ */
+function warnNoWorkspace(): void {
+    void vscode.window.showWarningMessage(
+        'Codebase Atlas: Open a workspace folder first.'
+    );
+}
+
+/**
+ * Detect technologies used in the currently opened workspace.
+ */
+async function detectProjectTechnologies(): Promise<string[]> {
+    const technologies = new Set<string>();
+
     const packageFiles = await vscode.workspace.findFiles(
         '**/package.json',
-        '**/{node_modules,.git,dist,build,out}/**'
+        '**/{node_modules,.git,dist,build,out,.next,target}/**'
     );
 
     for (const file of packageFiles) {
         try {
             const content = await vscode.workspace.fs.readFile(file);
-            const packageJson = JSON.parse(
+
+            const packageJson: {
+                dependencies?: Record<string, string>;
+                devDependencies?: Record<string, string>;
+                peerDependencies?: Record<string, string>;
+            } = JSON.parse(
                 Buffer.from(content).toString('utf8')
             );
 
             const dependencies = {
                 ...packageJson.dependencies,
-                ...packageJson.devDependencies
+                ...packageJson.devDependencies,
+                ...packageJson.peerDependencies
             };
 
             if (dependencies.react) {
-                technologies.push('React');
+                technologies.add('React');
             }
 
             if (dependencies.next) {
-                technologies.push('Next.js');
+                technologies.add('Next.js');
             }
 
             if (dependencies.express) {
-                technologies.push('Express');
+                technologies.add('Express');
             }
 
             if (dependencies.vite) {
-                technologies.push('Vite');
+                technologies.add('Vite');
             }
         } catch (error) {
-            console.error(`Could not read ${file.fsPath}`, error);
+            console.error(
+                `[Codebase Atlas] Could not read ${file.fsPath}:`,
+                getErrorMessage(error)
+            );
         }
     }
 
-    // Find Maven manifests.
     const pomFiles = await vscode.workspace.findFiles(
         '**/pom.xml',
         '**/{node_modules,.git,dist,build,out,target}/**'
@@ -56,202 +106,635 @@ async function detectProjectTechnologies(): Promise<string[]> {
             const pomContent = Buffer.from(content).toString('utf8');
 
             if (pomContent.includes('spring-boot')) {
-                technologies.push('Spring Boot');
+                technologies.add('Spring Boot');
             }
 
             if (pomContent.includes('spring-boot-starter-web')) {
-                technologies.push('Spring Web');
+                technologies.add('Spring Web');
             }
         } catch (error) {
-            console.error(`Could not read ${file.fsPath}`, error);
+            console.error(
+                `[Codebase Atlas] Could not read ${file.fsPath}:`,
+                getErrorMessage(error)
+            );
         }
     }
 
-    return [...new Set(technologies)];
+    return [...technologies].sort();
 }
 
-export function activate(context: vscode.ExtensionContext) {
-    console.log('Codebase Atlas is now active!');
+/**
+ * Detect runnable projects in the current workspace.
+ */
+async function getRuntimeProjects(): Promise<RuntimeProject[]> {
+    const workspace = getWorkspaceFolder();
 
-    // Register the workspace scanner command.
-    const scanCommand = vscode.commands.registerCommand(
+    if (!workspace) {
+        warnNoWorkspace();
+        return [];
+    }
+
+    return detectRuntimeProjects(workspace.uri.fsPath);
+}
+
+/**
+ * Register runtime process event listeners and the output channel.
+ */
+function registerRuntimeEvents(
+    context: vscode.ExtensionContext,
+    manager: ProcessManager
+): vscode.OutputChannel {
+    const outputChannel = vscode.window.createOutputChannel(
+        'Codebase Atlas Runtime'
+    );
+
+    context.subscriptions.push(outputChannel);
+
+    manager.on('log', event => {
+        const timestamp = event.timestamp.toLocaleTimeString();
+
+        outputChannel.appendLine(
+            `[${timestamp}] [${event.projectName}] [${event.stream}] ${event.message.trimEnd()}`
+        );
+    });
+
+    manager.on('status', event => {
+        void vscode.window.setStatusBarMessage(
+            `Codebase Atlas: ${event.projectName} — ${event.status}`,
+            3000
+        );
+    });
+
+    manager.on('managerError', error => {
+        const message = getErrorMessage(error);
+
+        outputChannel.appendLine(
+            `[${new Date().toLocaleTimeString()}] [Runtime Manager Error] ${message}`
+        );
+    });
+
+    return outputChannel;
+}
+
+/**
+ * Create quick-pick items for detected runtime projects.
+ */
+function createRuntimeQuickPickItems(
+    projects: RuntimeProject[]
+): Array<{
+    label: string;
+    description: string;
+    detail: string;
+    project: RuntimeProject;
+}> {
+    return projects.map(project => ({
+        label: project.name,
+        description: `${project.type} · ${project.manager}`,
+        detail: project.directory,
+        project
+    }));
+}
+
+/**
+ * Register runtime management commands.
+ */
+function registerRuntimeCommands(
+    context: vscode.ExtensionContext,
+    manager: ProcessManager,
+    outputChannel: vscode.OutputChannel
+): void {
+    context.subscriptions.push(
+        vscode.commands.registerCommand(
+            'codebase-atlas.detectRuntimes',
+            async () => {
+                try {
+                    const projects = await getRuntimeProjects();
+
+                    if (projects.length === 0) {
+                        vscode.window.showInformationMessage(
+                            'Codebase Atlas: No runnable projects detected.'
+                        );
+                        return;
+                    }
+
+                    const selected = await vscode.window.showQuickPick(
+                        createRuntimeQuickPickItems(projects),
+                        {
+                            placeHolder: 'Detected runnable projects',
+                            matchOnDescription: true,
+                            matchOnDetail: true
+                        }
+                    );
+
+                    if (selected) {
+                        vscode.window.showInformationMessage(
+                            `Detected ${projects.length} runtime project(s). Selected: ${selected.project.name}`
+                        );
+                    }
+                } catch (error) {
+                    vscode.window.showErrorMessage(
+                        `Runtime detection failed: ${getErrorMessage(error)}`
+                    );
+                }
+            }
+        )
+    );
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand(
+            'codebase-atlas.startRuntime',
+            async () => {
+                try {
+                    const projects = await getRuntimeProjects();
+
+                    if (projects.length === 0) {
+                        vscode.window.showInformationMessage(
+                            'Codebase Atlas: No runnable projects were detected.'
+                        );
+                        return;
+                    }
+
+                    const selected = await vscode.window.showQuickPick(
+                        createRuntimeQuickPickItems(projects),
+                        {
+                            placeHolder: 'Select a project to start',
+                            matchOnDescription: true,
+                            matchOnDetail: true
+                        }
+                    );
+
+                    if (!selected) {
+                        return;
+                    }
+
+                    await manager.start(selected.project);
+
+                    outputChannel.show(true);
+
+                    vscode.window.showInformationMessage(
+                        `Start request submitted for ${selected.project.name}. Check the runtime dashboard for its status.`
+                    );
+                } catch (error) {
+                    vscode.window.showErrorMessage(
+                        `Could not start runtime: ${getErrorMessage(error)}`
+                    );
+                }
+            }
+        )
+    );
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand(
+            'codebase-atlas.stopRuntime',
+            async () => {
+                const processes = manager.getProcesses().filter(item =>
+                    item.status === 'starting' ||
+                    item.status === 'checking' ||
+                    item.status === 'running' ||
+                    item.status === 'stopping'
+                );
+
+                if (processes.length === 0) {
+                    vscode.window.showInformationMessage(
+                        'No active runtimes were found.'
+                    );
+                    return;
+                }
+
+                const selected = await vscode.window.showQuickPick(
+                    processes.map(item => ({
+                        label: item.project.name,
+                        description: item.status,
+                        detail: item.project.directory,
+                        projectId: item.project.id
+                    })),
+                    {
+                        placeHolder: 'Select a runtime to stop',
+                        matchOnDescription: true,
+                        matchOnDetail: true
+                    }
+                );
+
+                if (!selected) {
+                    return;
+                }
+
+                try {
+                    await manager.stop(selected.projectId);
+
+                    vscode.window.showInformationMessage(
+                        `Stop request completed for ${selected.label}.`
+                    );
+                } catch (error) {
+                    vscode.window.showErrorMessage(
+                        `Could not stop runtime: ${getErrorMessage(error)}`
+                    );
+                }
+            }
+        )
+    );
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand(
+            'codebase-atlas.stopAllRuntimes',
+            async () => {
+                const processes = manager.getProcesses().filter(item =>
+                    item.status === 'starting' ||
+                    item.status === 'checking' ||
+                    item.status === 'running' ||
+                    item.status === 'stopping'
+                );
+
+                if (processes.length === 0) {
+                    vscode.window.showInformationMessage(
+                        'No active runtimes were found.'
+                    );
+                    return;
+                }
+
+                const confirmation = await vscode.window.showWarningMessage(
+                    `Stop all ${processes.length} active runtime(s) managed by Codebase Atlas?`,
+                    { modal: true },
+                    'Stop All'
+                );
+
+                if (confirmation !== 'Stop All') {
+                    return;
+                }
+
+                try {
+                    await manager.stopAll();
+
+                    vscode.window.showInformationMessage(
+                        'Stop requests have been processed. Check the runtime dashboard and logs for final statuses.'
+                    );
+                } catch (error) {
+                    outputChannel.appendLine(
+                        `[Stop All Error] ${getErrorMessage(error)}`
+                    );
+
+                    vscode.window.showErrorMessage(
+                        `One or more runtimes could not be stopped: ${getErrorMessage(error)}`
+                    );
+                }
+            }
+        )
+    );
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand(
+            'codebase-atlas.showRuntimeStatus',
+            async () => {
+                const processes = manager.getProcesses();
+
+                if (processes.length === 0) {
+                    vscode.window.showInformationMessage(
+                        'No runtimes have been started in this session.'
+                    );
+                    return;
+                }
+
+                const selected = await vscode.window.showQuickPick(
+                    processes.map(item => ({
+                        label: `${getStatusSymbol(item.status)} ${item.project.name} — ${item.status}`,
+                        description: item.pid
+                            ? `Launcher PID: ${item.pid}`
+                            : 'No launcher PID',
+                        detail: item.error ?? item.project.directory
+                    })),
+                    {
+                        placeHolder: 'Runtime status',
+                        matchOnDescription: true,
+                        matchOnDetail: true
+                    }
+                );
+
+                if (selected) {
+                    outputChannel.show(true);
+                }
+            }
+        )
+    );
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand(
+            'codebase-atlas.showRuntimeLogs',
+            () => {
+                outputChannel.show(true);
+            }
+        )
+    );
+}
+
+/**
+ * Register the workspace scanner command.
+ */
+function registerWorkspaceScanner(
+    context: vscode.ExtensionContext
+): void {
+    const command = vscode.commands.registerCommand(
         'codebase-atlas.scanWorkspace',
         async () => {
-            // Get the currently opened workspace.
-            const workspaceFolders = vscode.workspace.workspaceFolders;
-			const technologies = await detectProjectTechnologies();
+            const workspace = getWorkspaceFolder();
 
-            if (!workspaceFolders || workspaceFolders.length === 0) {
-                vscode.window.showWarningMessage(
-                    'Codebase Atlas: Please open a project folder first.'
-                );
+            if (!workspace) {
+                warnNoWorkspace();
                 return;
             }
 
-            // Find files while excluding common generated directories.
-            const files = await vscode.workspace.findFiles(
-                '**/*',
-                '**/{node_modules,.git,dist,build,out,.next,target}/**'
-            );
+            try {
+                const technologies = await detectProjectTechnologies();
 
-            // Count files by extension.
-const counts: Record<string, number> = {};
+                const files = await vscode.workspace.findFiles(
+                    '**/*',
+                    '**/{node_modules,.git,dist,build,out,.next,target}/**'
+                );
 
-for (const file of files) {
-    const fileName = file.path.split(/[\\/]/).pop() ?? '';
+                const counts: Record<string, number> = {};
 
-// Ignore extensionless files and standalone dotfiles.
-if (!fileName.includes('.') || fileName.startsWith('.')) {
-    continue;
-}
+                for (const file of files) {
+                    const fileName =
+                        file.path.split(/[\\/]/).pop() ?? '';
 
-const extension = fileName.split('.').pop()?.toLowerCase();
+                    if (
+                        !fileName.includes('.') ||
+                        fileName.startsWith('.')
+                    ) {
+                        continue;
+                    }
 
-if (!extension) {
-    continue;
-}
+                    const extension = fileName
+                        .split('.')
+                        .pop()
+                        ?.toLowerCase();
 
-counts[extension] = (counts[extension] ?? 0) + 1;
-}
+                    if (!extension) {
+                        continue;
+                    }
 
-            // Create a readable summary.
-            const summary = Object.entries(counts)
-                .sort((a, b) => b[1] - a[1])
-                .map(([extension, count]) => `${extension}: ${count}`)
-                .join('\n');
+                    counts[extension] =
+                        (counts[extension] ?? 0) + 1;
+                }
 
-            const workspaceName = workspaceFolders[0].name;
+                const summary = Object.entries(counts)
+                    .sort((a, b) => b[1] - a[1])
+                    .map(([extension, count]) =>
+                        `${extension}: ${count}`
+                    )
+                    .join('\n');
 
-            const structure = await analyzeProject();
+                const structure = await analyzeProject();
 
-const formatSection = (
-    title: string,
-    files: string[]
-): string[] => [
-    title,
-    '-'.repeat(title.length),
-    ...(files.length > 0
-        ? files.map(file => `  ${file}`)
-        : ['  None detected']),
-    ''
-];
+                const formatSection = (
+                    title: string,
+                    entries: string[]
+                ): string[] => [
+                    title,
+                    '-'.repeat(title.length),
+                    ...(entries.length > 0
+                        ? entries.map(file => `  ${file}`)
+                        : ['  None detected']),
+                    ''
+                ];
 
-const message = [
-    'CODEBASE ATLAS',
-    '==============',
-    '',
-    `Workspace: ${workspaceName}`,
-    `Files discovered: ${files.length}`,
-    '',
-    ...formatSection('FRONTEND', structure.frontend),
-    ...formatSection('BACKEND', structure.backend),
-    ...formatSection('CONFIGURATION & BUILD', structure.configuration),
-    ...formatSection('TESTS', structure.tests),
-    ...formatSection('DOCUMENTATION', structure.documentation),
-    ...formatSection('OTHER FILES', structure.other),
-    'DETECTED TECHNOLOGIES',
-    '---------------------',
-    ...(technologies.length > 0
-        ? technologies.map(technology => `  ${technology}`)
-        : ['  None detected'])
-].join('\n');
+                const message = [
+                    'CODEBASE ATLAS',
+                    '==============',
+                    '',
+                    `Workspace: ${workspace.name}`,
+                    `Files discovered: ${files.length}`,
+                    '',
+                    ...formatSection('FRONTEND', structure.frontend),
+                    ...formatSection('BACKEND', structure.backend),
+                    ...formatSection(
+                        'CONFIGURATION & BUILD',
+                        structure.configuration
+                    ),
+                    ...formatSection('TESTS', structure.tests),
+                    ...formatSection(
+                        'DOCUMENTATION',
+                        structure.documentation
+                    ),
+                    ...formatSection('OTHER FILES', structure.other),
+                    'DETECTED TECHNOLOGIES',
+                    '---------------------',
+                    ...(technologies.length > 0
+                        ? technologies.map(
+                            technology => `  ${technology}`
+                        )
+                        : ['  None detected']),
+                    '',
+                    'FILE EXTENSION COUNTS',
+                    '---------------------',
+                    summary || 'No file extensions detected.'
+                ].join('\n');
 
-            // Display the results.
-            const document = await vscode.workspace.openTextDocument({
-                content: message,
-                language: 'plaintext'
-            });
+                const document = await vscode.workspace.openTextDocument({
+                    content: message,
+                    language: 'plaintext'
+                });
 
-            await vscode.window.showTextDocument(document, {
-                preview: true
-            });
+                await vscode.window.showTextDocument(document, {
+                    preview: true
+                });
 
-            vscode.window.showInformationMessage(
-                `Codebase Atlas scanned ${files.length} files.`
-            );
+                vscode.window.showInformationMessage(
+                    `Codebase Atlas scanned ${files.length} files.`
+                );
+            } catch (error) {
+                vscode.window.showErrorMessage(
+                    `Workspace scan failed: ${getErrorMessage(error)}`
+                );
+            }
         }
     );
 
-    context.subscriptions.push(scanCommand);
+    context.subscriptions.push(command);
+}
 
-    // Keep the original Hello World command available.
-    const helloCommand = vscode.commands.registerCommand(
-        'codebase-atlas.helloWorld',
-        () => {
-            vscode.window.showInformationMessage(
-                'Hello World from Codebase Atlas!'
-            );
+/**
+ * Register dependency analysis.
+ */
+function registerDependencyAnalysis(
+    context: vscode.ExtensionContext
+): void {
+    const command = vscode.commands.registerCommand(
+        'codebase-atlas.analyzeDependencies',
+        async () => {
+            try {
+                const dependencies = await analyzeDependencies();
+
+                const lines = [
+                    'CODEBASE ATLAS — DEPENDENCY ANALYSIS',
+                    '====================================',
+                    '',
+                    `Dependencies discovered: ${dependencies.length}`,
+                    ''
+                ];
+
+                for (const dependency of dependencies) {
+                    lines.push(
+                        dependency.source,
+                        `  └── ${dependency.target} (${dependency.type})`,
+                        ''
+                    );
+                }
+
+                if (dependencies.length === 0) {
+                    lines.push(
+                        'No local dependencies detected.',
+                        'Check that your workspace is open and contains supported source files.'
+                    );
+                }
+
+                const document = await vscode.workspace.openTextDocument({
+                    content: lines.join('\n'),
+                    language: 'plaintext'
+                });
+
+                await vscode.window.showTextDocument(document);
+
+                vscode.window.showInformationMessage(
+                    `Codebase Atlas found ${dependencies.length} dependencies.`
+                );
+            } catch (error) {
+                vscode.window.showErrorMessage(
+                    `Dependency analysis failed: ${getErrorMessage(error)}`
+                );
+            }
         }
     );
 
-    context.subscriptions.push(helloCommand);
-
-	const dependencyCommand = vscode.commands.registerCommand(
-    'codebase-atlas.analyzeDependencies',
-    async () => {
-        const dependencies = await analyzeDependencies();
-
-        const lines = [
-            'CODEBASE ATLAS — DEPENDENCY ANALYSIS',
-            '====================================',
-            '',
-            `Dependencies discovered: ${dependencies.length}`,
-            ''
-        ];
-
-        for (const dependency of dependencies) {
-            lines.push(
-                `${dependency.source}`,
-                `  └── ${dependency.target} (${dependency.type})`,
-                ''
-            );
-        }
-
-        if (dependencies.length === 0) {
-            lines.push(
-                'No local dependencies detected.',
-                'Check that your workspace is open and contains supported source files.'
-            );
-        }
-
-        const document = await vscode.workspace.openTextDocument({
-            content: lines.join('\n'),
-            language: 'plaintext'
-        });
-
-        await vscode.window.showTextDocument(document);
-
-        vscode.window.showInformationMessage(
-            `Codebase Atlas found ${dependencies.length} dependencies.`
-        );
-    }
-);
-
-context.subscriptions.push(dependencyCommand);
-const graphCommand = vscode.commands.registerCommand(
-    'codebase-atlas.showArchitectureGraph',
-    async () => {
-        try {
-            const dependencies = await analyzeDependencies();
-
-            createGraphPanel(
-                context.extensionUri,
-                dependencies
-            );
-        } catch (error) {
-            console.error(
-                '[Codebase Atlas] Graph generation failed:',
-                error
-            );
-
-            vscode.window.showErrorMessage(
-                'Codebase Atlas: Failed to generate the architecture graph.'
-            );
-        }
-    }
-);
-
-context.subscriptions.push(graphCommand);
+    context.subscriptions.push(command);
 }
 
-export function deactivate() {}
+/**
+ * Register the architecture graph.
+ */
+function registerArchitectureGraph(
+    context: vscode.ExtensionContext
+): void {
+    const command = vscode.commands.registerCommand(
+        'codebase-atlas.showArchitectureGraph',
+        async () => {
+            try {
+                const dependencies = await analyzeDependencies();
+
+                createGraphPanel(
+                    context.extensionUri,
+                    dependencies
+                );
+            } catch (error) {
+                console.error(
+                    '[Codebase Atlas] Graph generation failed:',
+                    error
+                );
+
+                vscode.window.showErrorMessage(
+                    `Codebase Atlas: Failed to generate the architecture graph. ${getErrorMessage(error)}`
+                );
+            }
+        }
+    );
+
+    context.subscriptions.push(command);
+}
+
+/**
+ * Get an icon for a runtime status.
+ */
+function getStatusSymbol(status: RuntimeStatus): string {
+    switch (status) {
+        case 'running':
+            return '$(check)';
+        case 'starting':
+        case 'checking':
+            return '$(sync~spin)';
+        case 'stopping':
+            return '$(loading~spin)';
+        case 'failed':
+            return '$(error)';
+        case 'stopped':
+            return '$(circle-slash)';
+        case 'detected':
+            return '$(circle-outline)';
+        default:
+            return '$(question)';
+    }
+}
+
+/**
+ * Extension activation.
+ */
+export function activate(context: vscode.ExtensionContext): void {
+    console.log('[Codebase Atlas] Extension activated.');
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand(
+            'codebase-atlas.helloWorld',
+            () => {
+                vscode.window.showInformationMessage(
+                    'Hello World from Codebase Atlas!'
+                );
+            }
+        )
+    );
+
+    // Share one process manager across commands and the dashboard.
+    const manager = new ProcessManager();
+    runtimeManager = manager;
+
+    const outputChannel = registerRuntimeEvents(context, manager);
+
+    // Create the runtime dashboard.
+    const dashboard = new RuntimeDashboardProvider(
+        context,
+        manager
+    );
+
+    runtimeDashboard = dashboard;
+
+    context.subscriptions.push({
+        dispose: () => {
+            dashboard.dispose();
+
+            if (runtimeDashboard === dashboard) {
+                runtimeDashboard = undefined;
+            }
+        }
+    });
+
+    // Register the runtime dashboard command.
+    context.subscriptions.push(
+        vscode.commands.registerCommand(
+            'codebase-atlas.showRuntimeDashboard',
+            async () => {
+                try {
+                    await dashboard.show();
+                } catch (error) {
+                    vscode.window.showErrorMessage(
+                        `Could not open runtime dashboard: ${getErrorMessage(error)}`
+                    );
+                }
+            }
+        )
+    );
+
+    // Register existing Codebase Atlas features.
+    registerWorkspaceScanner(context);
+    registerRuntimeCommands(context, manager, outputChannel);
+    registerDependencyAnalysis(context);
+    registerArchitectureGraph(context);
+}
+
+/**
+ * Extension deactivation.
+ */
+export function deactivate(): void {
+    runtimeDashboard?.dispose();
+    runtimeDashboard = undefined;
+
+    runtimeManager?.dispose();
+    runtimeManager = undefined;
+}
+

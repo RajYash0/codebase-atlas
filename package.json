@@ -2,7 +2,7 @@
   "name": "codebase-atlas",
   "displayName": "Codebase Atlas",
   "description": "Visualize application architecture and runtime behaviour",
-  "version": "0.0.1",
+  "version": "0.0.5",
   "engines": {
     "vscode": "^1.140.0"
   },
@@ -28,6 +28,35 @@
       {
         "command": "codebase-atlas.showArchitectureGraph",
         "title": "Codebase Atlas: Show Architecture Graph"
+      },
+      {
+        "command": "codebase-atlas.detectRuntimes",
+        "title": "Codebase Atlas: Detect Runtimes"
+      },
+      {
+        "command": "codebase-atlas.startRuntime",
+        "title": "Codebase Atlas: Start Runtime"
+      },
+      {
+        "command": "codebase-atlas.stopRuntime",
+        "title": "Codebase Atlas: Stop Runtime"
+      },
+      {
+        "command": "codebase-atlas.stopAllRuntimes",
+        "title": "Codebase Atlas: Stop All Runtimes"
+      },
+      {
+        "command": "codebase-atlas.showRuntimeStatus",
+        "title": "Codebase Atlas: Show Runtime Status"
+      },
+      {
+        "command": "codebase-atlas.showRuntimeLogs",
+        "title": "Codebase Atlas: Show Runtime Logs"
+      },
+      {
+        "command": "codebase-atlas.showRuntimeDashboard",
+        "title": "Codebase Atlas: Runtime Dashboard",
+        "icon": "$(dashboard)"
       }
     ]
   },
