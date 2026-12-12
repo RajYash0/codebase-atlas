@@ -2,7 +2,7 @@
   "name": "codebase-atlas",
   "displayName": "Codebase Atlas",
   "description": "Visualize application architecture and runtime behaviour",
-  "version": "0.0.5",
+  "version": "0.0.6",
   "engines": {
     "vscode": "^1.140.0"
   },
@@ -57,8 +57,44 @@
         "command": "codebase-atlas.showRuntimeDashboard",
         "title": "Codebase Atlas: Runtime Dashboard",
         "icon": "$(dashboard)"
+      },
+      {
+        "command": "codebase-atlas.openApiExplorer",
+        "title": "Codebase Atlas: Open API Explorer",
+        "icon": "$(globe)"
+      },
+      {
+        "command": "codebase-atlas.scanApiSpecifications",
+        "title": "Codebase Atlas: Scan for APIs",
+        "icon": "$(search)"
+      },
+      {
+        "command": "codebase-atlas.selectApiSpecification",
+        "title": "Codebase Atlas: Add API Specification",
+        "icon": "$(file-code)"
+      },
+      {
+        "command": "codebase-atlas.showApiReport",
+        "title": "Codebase Atlas: Show API Report"
       }
-    ]
+    ],
+    "configuration": {
+      "title": "Codebase Atlas",
+      "properties": {
+        "codebase-atlas.apiExplorer.defaultBaseUrl": {
+          "type": "string",
+          "default": "http://localhost:8080",
+          "markdownDescription": "Base URL pre-filled in the API Explorer's **Try it** panel. Requests are only sent when you press Send."
+        },
+        "codebase-atlas.apiExplorer.requestTimeoutSeconds": {
+          "type": "number",
+          "default": 30,
+          "minimum": 1,
+          "maximum": 300,
+          "description": "Timeout for requests sent from the API Explorer."
+        }
+      }
+    }
   },
   "scripts": {
     "vscode:prepublish": "npm run compile",
@@ -69,17 +105,20 @@
     "test": "vscode-test"
   },
   "devDependencies": {
-    "@types/vscode": "^1.140.0",
     "@types/mocha": "^10.0.10",
     "@types/node": "24.x",
-    "typescript-eslint": "^8.61.1",
+    "@types/vscode": "^1.140.0",
+    "@vscode/test-cli": "^0.0.15",
+    "@vscode/test-electron": "^3.0.0",
     "eslint": "^10.5.0",
     "typescript": "^6.0.3",
-    "@vscode/test-cli": "^0.0.15",
-    "@vscode/test-electron": "^3.0.0"
+    "typescript-eslint": "^8.61.1"
   },
   "overrides": {
     "diff": "^8.0.4",
     "serialize-javascript": "^7.0.6"
+  },
+  "dependencies": {
+    "yaml": "^2.9.1"
   }
 }

@@ -1,71 +1,106 @@
-# codebase-atlas README
+# Codebase Atlas
 
-This is the README for your extension "codebase-atlas". After writing up a brief description, we recommend including the following sections.
+**Navigate. Understand. Build.**
+
+Codebase Atlas is a Visual Studio Code extension that helps you understand and
+operate an unfamiliar codebase without leaving the editor: detect its
+technologies, see how its parts depend on each other, run its processes, and
+explore the HTTP APIs it exposes.
 
 ## Features
 
-Describe specific features of your extension including screenshots of your extension in action. Image paths are relative to this README file.
+| Version | Feature | Commands |
+|---|---|---|
+| 0.0.1 | Workspace scanner | `Codebase Atlas: Scan Workspace` |
+| 0.0.2 | Project structure detection (frontend, backend, config) | — |
+| 0.0.3 | Dependency analysis between source files | `Codebase Atlas: Analyze Dependencies` |
+| 0.0.4 | Interactive architecture graph | `Codebase Atlas: Show Architecture Graph` |
+| 0.0.5 | Runtime manager: detect, start, stop and monitor processes | `Detect Runtimes`, `Start Runtime`, `Stop Runtime`, `Stop All Runtimes`, `Show Runtime Status`, `Show Runtime Logs`, `Runtime Dashboard` |
+| 0.0.6 | **API Explorer** (below) | `Open API Explorer`, `Scan for APIs`, `Add API Specification`, `Show API Report` |
 
-For example if there is an image subfolder under your extension project workspace:
+## API Explorer (v0.0.6)
 
-\!\[feature X\]\(images/feature-x.png\)
+Open it with **Codebase Atlas: Open API Explorer**. Atlas scans the workspace
+and lists every endpoint it can find, grouped by source.
 
-> Tip: Many popular extensions utilize animations. This is an excellent way to show off your extension! We recommend short, focused animations that are easy to follow.
+**What it discovers**
 
-## Requirements
+- **OpenAPI 3.x** documents (JSON or YAML), including several in one workspace.
+  Parameters, request bodies, responses and local `$ref`s are read. Swagger 2.0
+  and malformed files are reported as warnings and never stop the scan.
+  Documents that Atlas does not find can be added with **Add API Specification**.
+- **Spring Boot** controllers in Java source: `@RestController` and
+  `@Controller`, class-level and method-level `@RequestMapping`,
+  `@GetMapping`/`@PostMapping`/`@PutMapping`/`@PatchMapping`/`@DeleteMapping`,
+  `path`/`value` and positional forms, multiple paths and methods. Controller
+  and handler paths are combined (every combination).
 
-If you have any requirements or dependencies, add a section describing those and how to install and configure them.
+**What you can do**
+
+- Filter by text and HTTP method; open any endpoint's detail view.
+- See parameters, request body and response definitions.
+- Jump to the exact file and line that defines an endpoint.
+- See where a route came from and how sure Atlas is (see below).
+- **Try it**: build a request (base URL, path and query parameters, headers,
+  body), send it, and inspect status, headers, body and timing.
+
+**Confidence and provenance**
+
+Spring discovery is static source parsing, not Java semantic analysis. Each
+endpoint carries a confidence level and the reason when it is not high:
+
+- *High*: literal paths and an explicit HTTP method on a REST controller.
+- *Low*: a path built from a constant or expression Atlas cannot resolve, a
+  mapping with no declared HTTP method, or a plain `@Controller` handler without
+  `@ResponseBody` (it may render a view).
+
+When an OpenAPI document and Java source describe the same route, Atlas shows it
+once, keeps the specification's details, lists the source location as
+corroboration and marks it high confidence. This is a static match; it does not
+prove the running server exposes the route. Specifications that declare a
+`servers` base path are not yet matched against controllers that omit it.
+
+**Safety of request sending**
+
+- Nothing is ever sent automatically. Requests are sent only when you press
+  **Send request**.
+- `DELETE` requests, and any request to a non-local host, require a
+  confirmation dialog that explains why.
+- Requests are blocked in untrusted workspaces.
+- Redirects are not followed, so credentials are never forwarded to another host.
+- Credential-bearing response headers (`Set-Cookie`, tokens, …) are redacted in
+  the display. Headers, bodies and tokens are kept in memory only and are never
+  logged or saved; error messages never include the URL or headers.
+- The API Explorer never reads `.env` files and never adds credentials for you.
+- Credentials in the URL (`user:pass@host`) are rejected; use a header.
+- Responses are cut off at 1 MB.
 
 ## Extension Settings
 
-Include if your extension adds any VS Code settings through the `contributes.configuration` extension point.
+- `codebase-atlas.apiExplorer.defaultBaseUrl` — base URL pre-filled in *Try it*
+  (default `http://localhost:8080`).
+- `codebase-atlas.apiExplorer.requestTimeoutSeconds` — request timeout, 1–300
+  seconds (default 30).
 
-For example:
+## Requirements
 
-This extension contributes the following settings:
+- VS Code 1.140 or newer.
+- A workspace folder. Spring discovery scans up to 5,000 `.java` files and
+  skips files over 1 MB; OpenAPI discovery scans up to 2,000 JSON/YAML files.
 
-* `myExtension.enable`: Enable/disable this extension.
-* `myExtension.thing`: Set to `blah` to do something.
+## Not yet implemented
 
-## Known Issues
+Express, FastAPI and Next.js discovery; matching frontend calls to backend routes
+(the contracts exist in `src/api-explorer/flow/`); database or environment
+inspection; local-AI assistance.
 
-Calling out known issues can help limit users opening duplicate issues against your extension.
+## Development
 
-## Release Notes
+```bash
+npm install
+npm run compile
+npm run lint
+npm test          # runs inside a VS Code test host
+```
 
-Users appreciate release notes as you update your extension.
-
-### 1.0.0
-
-Initial release of ...
-
-### 1.0.1
-
-Fixed issue #.
-
-### 1.1.0
-
-Added features X, Y, and Z.
-
----
-
-## Following extension guidelines
-
-Ensure that you've read through the extensions guidelines and follow the best practices for creating your extension.
-
-* [Extension Guidelines](https://code.visualstudio.com/api/references/extension-guidelines)
-
-## Working with Markdown
-
-You can author your README using Visual Studio Code. Here are some useful editor keyboard shortcuts:
-
-* Split the editor (`Cmd+\` on macOS or `Ctrl+\` on Windows and Linux).
-* Toggle preview (`Shift+Cmd+V` on macOS or `Shift+Ctrl+V` on Windows and Linux).
-* Press `Ctrl+Space` (Windows, Linux, macOS) to see a list of Markdown snippets.
-
-## For more information
-
-* [Visual Studio Code's Markdown Support](http://code.visualstudio.com/docs/languages/markdown)
-* [Markdown Syntax Reference](https://help.github.com/articles/markdown-basics/)
-
-**Enjoy!**
+Press `F5` to launch an Extension Development Host.

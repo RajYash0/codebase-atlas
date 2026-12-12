@@ -7,6 +7,7 @@ import { createGraphPanel } from './graphPanel';
 import { detectRuntimeProjects } from './runtime/runtimeDetector';
 import { ProcessManager } from './runtime/processManager';
 import { RuntimeDashboardProvider } from './runtime/dashboardProvider';
+import { registerApiExplorerCommands } from "./api-explorer/commands";
 
 import type {
     RuntimeProject,
@@ -725,6 +726,7 @@ export function activate(context: vscode.ExtensionContext): void {
     registerRuntimeCommands(context, manager, outputChannel);
     registerDependencyAnalysis(context);
     registerArchitectureGraph(context);
+    registerApiExplorerCommands(context);
 }
 
 /**
