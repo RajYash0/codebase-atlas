@@ -1,0 +1,5 @@
+# runtime
+fastapi==0.110.0
+uvicorn[standard]>=0.20
+-r other.txt
+git+https://github.com/example/private.git

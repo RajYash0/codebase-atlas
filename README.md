@@ -16,7 +16,64 @@ explore the HTTP APIs it exposes.
 | 0.0.3 | Dependency analysis between source files | `Codebase Atlas: Analyze Dependencies` |
 | 0.0.4 | Interactive architecture graph | `Codebase Atlas: Show Architecture Graph` |
 | 0.0.5 | Runtime manager: detect, start, stop and monitor processes | `Detect Runtimes`, `Start Runtime`, `Stop Runtime`, `Stop All Runtimes`, `Show Runtime Status`, `Show Runtime Logs`, `Runtime Dashboard` |
-| 0.0.6 | **API Explorer** (below) | `Open API Explorer`, `Scan for APIs`, `Add API Specification`, `Show API Report` |
+| 0.0.6 | API Explorer (below) | `Open API Explorer`, `Scan for APIs`, `Add API Specification`, `Show API Report` |
+| 0.0.7 | **Universal Core** (below) | `Show Technologies & Capabilities`, `Show Package Dependencies`; `atlas` CLI |
+
+## Universal Core (v0.0.7)
+
+v0.0.7 moves analysis out of VS Code-specific code and into a **Universal Core**
+(`src/core`) built from adapters. It does **not** add support for every language:
+it adds the architecture that lets support grow one adapter at a time, and it is
+explicit about what is and is not understood. See
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and
+[docs/ADAPTERS.md](docs/ADAPTERS.md).
+
+- **Projects and monorepos**: every manifest defines a project; technologies are
+  attributed to the project that uses them, not to the whole workspace.
+- **Honest detection**: each finding is *detected*, *strongly inferred*,
+  *weakly inferred*, *ambiguous* or *unsupported*, with the evidence behind it.
+  For example, Kotlin files with no Kotlin adapter are listed as unsupported
+  instead of being ignored.
+- **Normalized results** for technologies, declared dependencies, file imports and
+  API endpoints, with provenance and confidence.
+- **Isolation**: a failing adapter becomes a warning; the rest still run.
+  Analyses are cancellable and report progress.
+- **Same engine, two front ends**: the extension and the `atlas` command line use
+  one core. An ESLint rule keeps `vscode` out of it.
+
+### What is supported
+
+| Ecosystem | Detection | Declared dependencies | Import graph | API discovery |
+|---|---|---|---|---|
+| Node.js / npm (React, Next.js, Express, Vite, NestJS, Angular, Vue, TypeScript) | supported | supported (resolved versions from `package-lock.json`) | supported (relative imports) | — |
+| Java (Maven, Gradle, Spring Boot, Spring Web) | supported | Maven: supported · Gradle: not yet | supported | Spring Boot: supported |
+| OpenAPI 3.x (JSON/YAML) | supported | — | — | supported |
+| Python (FastAPI, Flask, Django) | supported | experimental (`requirements*.txt`, `pyproject.toml`) | — | — |
+| Go | detection only | experimental (`go.mod`) | — | — |
+| Rust, C#, PHP, Ruby | detection only (manifest) | — | — | — |
+| Kotlin, Swift, Scala, Dart, C/C++ and others | reported as **unsupported** | — | — | — |
+
+"Detection only" means Atlas knows a project exists and where; it does not analyze it.
+Express, NestJS, FastAPI, Flask, Django and ASP.NET **API discovery** are not
+implemented yet; the provider contract exists so they can be added without changing
+the engine or the API Explorer.
+
+Dependency analysis reports what manifests **declare**. It never computes
+transitive graphs: the only `transitive` entries are those `go.mod` itself marks
+`// indirect`.
+
+### Command line
+
+```bash
+npm run compile
+node out/cli/atlas.js scan  path/to/repo [--json]
+node out/cli/atlas.js deps  path/to/repo [--imports] [--json]
+node out/cli/atlas.js api   path/to/repo [--json]
+node out/cli/atlas.js capabilities [--json]
+```
+
+This is a minimal entry point, not the polished CLI. `atlas graph` and
+`atlas runtime` are not available yet.
 
 ## API Explorer (v0.0.6)
 
@@ -85,12 +142,14 @@ prove the running server exposes the route. Specifications that declare a
 ## Requirements
 
 - VS Code 1.140 or newer.
-- A workspace folder. Spring discovery scans up to 5,000 `.java` files and
-  skips files over 1 MB; OpenAPI discovery scans up to 2,000 JSON/YAML files.
+- A workspace folder. Analysis indexes up to 50,000 files (ignoring `node_modules`,
+  `.git`, build output and similar), skips files over 1 MB, and never lists or reads
+  real `.env` files. Spring discovery scans up to 5,000 `.java` files; OpenAPI
+  discovery up to 2,000 JSON/YAML files.
 
 ## Not yet implemented
 
-Express, FastAPI and Next.js discovery; matching frontend calls to backend routes
+API discovery for Express, NestJS, FastAPI, Flask, Django and ASP.NET; Gradle dependency parsing; matching frontend calls to backend routes
 (the contracts exist in `src/api-explorer/flow/`); database or environment
 inspection; local-AI assistance.
 

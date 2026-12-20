@@ -1,0 +1,14 @@
+<?xml version="1.0"?>
+<project>
+  <modelVersion>4.0.0</modelVersion>
+  <parent><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-parent</artifactId><version>3.2.0</version></parent>
+  <groupId>com.acme</groupId><artifactId>orders</artifactId><version>1.0.0</version>
+  <properties><jackson.version>2.16.0</jackson.version></properties>
+  <dependencies>
+    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-web</artifactId></dependency>
+    <dependency><groupId>com.fasterxml.jackson.core</groupId><artifactId>jackson-databind</artifactId><version>${jackson.version}</version></dependency>
+    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-test</artifactId><scope>test</scope></dependency>
+    <dependency><groupId>com.example</groupId><artifactId>odd</artifactId><version>${external.version}</version></dependency>
+  </dependencies>
+  <!-- <dependency><groupId>x</groupId><artifactId>commented-out</artifactId></dependency> -->
+</project>

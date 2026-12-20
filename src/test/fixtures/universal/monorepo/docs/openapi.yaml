@@ -1,0 +1,12 @@
+openapi: 3.0.3
+info: {title: Orders, version: 1.0.0}
+paths:
+  /api/orders/{orderId}:
+    get:
+      summary: Get an order
+      responses:
+        '200': {description: ok}
+  /api/shipments:
+    get:
+      responses:
+        '200': {description: ok}

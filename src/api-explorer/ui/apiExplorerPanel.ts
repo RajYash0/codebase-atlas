@@ -68,6 +68,7 @@ export class ApiExplorerPanel {
     private endpoints = new Map<string, ApiEndpoint>();
     private readonly inFlight = new Map<string, AbortController>();
     private scanGeneration = 0;
+    private scanController: AbortController | undefined;
     private disposed = false;
     private readonly disposables: vscode.Disposable[] = [];
 
@@ -143,13 +144,15 @@ export class ApiExplorerPanel {
     // ---------- scanning ----------
 
     private async rescan(): Promise<void> {
+        // A newer scan supersedes (and cancels) any scan still running.
+        this.scanController?.abort();
+        const controller = new AbortController();
+        this.scanController = controller;
         const generation = ++this.scanGeneration;
         this.post({ type: "scanning", value: true });
 
         try {
-            const result = await this.service.discoverWorkspace(
-                () => this.disposed || generation !== this.scanGeneration,
-            );
+            const result = await this.service.discoverWorkspace(controller.signal);
 
             if (!this.disposed && generation === this.scanGeneration) {
                 this.setResult(result);
@@ -457,6 +460,7 @@ export class ApiExplorerPanel {
         }
 
         this.disposed = true;
+        this.scanController?.abort();
         ApiExplorerPanel.current = undefined;
 
         for (const controller of this.inFlight.values()) {

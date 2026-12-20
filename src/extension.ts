@@ -2,6 +2,8 @@ import * as vscode from 'vscode';
 
 import { analyzeProject } from './projectAnalyzer';
 import { analyzeDependencies } from './dependencyAnalyzer';
+import { analyzeWorkspace } from './integration/analysis';
+import { registerUniversalCommands } from './integration/universalCommands';
 import { createGraphPanel } from './graphPanel';
 
 import { detectRuntimeProjects } from './runtime/runtimeDetector';
@@ -46,82 +48,41 @@ function warnNoWorkspace(): void {
 
 /**
  * Detect technologies used in the currently opened workspace.
+ *
+ * Detection now runs in the universal core, so monorepos and several
+ * ecosystems are covered. Only technologies Atlas has evidence for are
+ * listed; inferred ones are labelled.
  */
 async function detectProjectTechnologies(): Promise<string[]> {
-    const technologies = new Set<string>();
+    const result = await analyzeWorkspace({
+        include: { dependencies: false, imports: false, api: false }
+    });
 
-    const packageFiles = await vscode.workspace.findFiles(
-        '**/package.json',
-        '**/{node_modules,.git,dist,build,out,.next,target}/**'
-    );
+    const labels = new Map<string, string>();
 
-    for (const file of packageFiles) {
-        try {
-            const content = await vscode.workspace.fs.readFile(file);
-
-            const packageJson: {
-                dependencies?: Record<string, string>;
-                devDependencies?: Record<string, string>;
-                peerDependencies?: Record<string, string>;
-            } = JSON.parse(
-                Buffer.from(content).toString('utf8')
-            );
-
-            const dependencies = {
-                ...packageJson.dependencies,
-                ...packageJson.devDependencies,
-                ...packageJson.peerDependencies
-            };
-
-            if (dependencies.react) {
-                technologies.add('React');
+    for (const finding of result?.technologies ?? []) {
+        if (finding.status === 'detected') {
+            labels.set(finding.name, finding.name);
+        } else if (
+            finding.status === 'strongly-inferred' ||
+            finding.status === 'weakly-inferred'
+        ) {
+            if (!labels.has(finding.name)) {
+                labels.set(finding.name, `${finding.name} (${finding.status.replace('-', ' ')})`);
             }
-
-            if (dependencies.next) {
-                technologies.add('Next.js');
-            }
-
-            if (dependencies.express) {
-                technologies.add('Express');
-            }
-
-            if (dependencies.vite) {
-                technologies.add('Vite');
-            }
-        } catch (error) {
-            console.error(
-                `[Codebase Atlas] Could not read ${file.fsPath}:`,
-                getErrorMessage(error)
-            );
+        } else if (finding.status === 'unsupported') {
+            labels.set(finding.name, `${finding.name} (not analyzed: unsupported)`);
         }
     }
 
-    const pomFiles = await vscode.workspace.findFiles(
-        '**/pom.xml',
-        '**/{node_modules,.git,dist,build,out,target}/**'
-    );
-
-    for (const file of pomFiles) {
-        try {
-            const content = await vscode.workspace.fs.readFile(file);
-            const pomContent = Buffer.from(content).toString('utf8');
-
-            if (pomContent.includes('spring-boot')) {
-                technologies.add('Spring Boot');
-            }
-
-            if (pomContent.includes('spring-boot-starter-web')) {
-                technologies.add('Spring Web');
-            }
-        } catch (error) {
-            console.error(
-                `[Codebase Atlas] Could not read ${file.fsPath}:`,
-                getErrorMessage(error)
-            );
+    // A technology detected in one project overrides a weaker label elsewhere.
+    for (const finding of result?.technologies ?? []) {
+        if (finding.status === 'detected') {
+            labels.set(finding.name, finding.name);
         }
     }
 
-    return [...technologies].sort();
+    return [...labels.values()].sort();
 }
 
 /**
@@ -727,6 +688,7 @@ export function activate(context: vscode.ExtensionContext): void {
     registerDependencyAnalysis(context);
     registerArchitectureGraph(context);
     registerApiExplorerCommands(context);
+    registerUniversalCommands(context);
 }
 
 /**

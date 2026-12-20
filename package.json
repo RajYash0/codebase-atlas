@@ -1,8 +1,8 @@
 {
   "name": "codebase-atlas",
   "displayName": "Codebase Atlas",
-  "description": "Visualize application architecture and runtime behaviour",
-  "version": "0.0.6",
+  "description": "Understand, navigate and operate any codebase: technologies, dependencies, APIs and architecture",
+  "version": "0.0.7",
   "engines": {
     "vscode": "^1.140.0"
   },
@@ -76,6 +76,14 @@
       {
         "command": "codebase-atlas.showApiReport",
         "title": "Codebase Atlas: Show API Report"
+      },
+      {
+        "command": "codebase-atlas.showTechnologies",
+        "title": "Codebase Atlas: Show Technologies & Capabilities"
+      },
+      {
+        "command": "codebase-atlas.showPackageDependencies",
+        "title": "Codebase Atlas: Show Package Dependencies"
       }
     ],
     "configuration": {
@@ -102,7 +110,8 @@
     "watch": "tsc -watch -p ./",
     "pretest": "npm run compile && npm run lint",
     "lint": "eslint src",
-    "test": "vscode-test"
+    "test": "vscode-test",
+    "atlas": "node out/cli/atlas.js"
   },
   "devDependencies": {
     "@types/mocha": "^10.0.10",
@@ -120,5 +129,8 @@
   },
   "dependencies": {
     "yaml": "^2.9.1"
+  },
+  "bin": {
+    "atlas": "./out/cli/atlas.js"
   }
 }

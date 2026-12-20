@@ -1,8 +1,8 @@
 import * as vscode from "vscode";
 import * as path from "node:path";
-import { parse as parseYaml } from "yaml";
 
 import { OpenApiAdapter } from "./openApiAdapter";
+import { isOpenApiDocument, isSwagger2Document } from "./openApiDetection";
 
 import type {
     ApiDiscoveryResult,
@@ -187,72 +187,17 @@ if (this.isSwagger2Document(content, file.fsPath)) {
         }
     }
 
-    private isSwagger2Document(
-    content: string,
-    filePath: string,
-): boolean {
-    try {
-        const document: unknown =
-            path.extname(filePath).toLowerCase() === ".json"
-                ? JSON.parse(content)
-                : parseYaml(content);
-
-        if (
-            typeof document !== "object" ||
-            document === null ||
-            Array.isArray(document)
-        ) {
-            return false;
-        }
-
-        const record = document as Record<string, unknown>;
-
-        return (
-            typeof record.swagger === "string" &&
-            record.swagger.startsWith("2.")
-        );
-    } catch {
-        return false;
+    private isSwagger2Document(content: string, filePath: string): boolean {
+        return isSwagger2Document(content, filePath);
     }
-}
 
     /**
      * Check whether a candidate file contains an OpenAPI or Swagger document.
-     *
-     * Swagger 2.0 is recognized so the adapter can explain that its
-     * version is unsupported instead of silently ignoring it.
+     * The shared implementation lives in openApiDetection.ts so the universal
+     * core uses exactly the same rules.
      */
-    private isOpenApiDocument(
-        content: string,
-        filePath: string,
-    ): boolean {
-        try {
-            const document: unknown =
-                path.extname(filePath).toLowerCase() === ".json"
-                    ? JSON.parse(content)
-                    : parseYaml(content);
-
-            if (
-                typeof document !== "object" ||
-                document === null ||
-                Array.isArray(document)
-            ) {
-                return false;
-            }
-
-            const record = document as Record<string, unknown>;
-
-            return (
-                typeof record.openapi === "string" ||
-                (
-                    typeof record.swagger === "string" &&
-                    record.swagger.startsWith("2.")
-                )
-            );
-        } catch {
-            // Ignore malformed files that are unrelated to API discovery.
-            return false;
-        }
+    private isOpenApiDocument(content: string, filePath: string): boolean {
+        return isOpenApiDocument(content, filePath);
     }
 
     /**

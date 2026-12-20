@@ -1,17 +1,7 @@
 import * as assert from "node:assert/strict";
-import * as vscode from "vscode";
 
 import { ApiDiscoveryService } from "../api-explorer/discovery/apiDiscoveryService";
-import { DiscoveryManager } from "../api-explorer/discovery/discoveryManager";
-import type { DiscoveryFile, DiscoveryFileSystem } from "../api-explorer/discovery/discoveryManager";
-import { SpringDiscovery } from "../api-explorer/discovery/springDiscovery";
-import type { SourceFileSystem } from "../api-explorer/discovery/springDiscovery";
-
-const root = vscode.Uri.file("/ws");
-
-function file(name: string): DiscoveryFile {
-    return { uri: vscode.Uri.joinPath(root, name), relativePath: name };
-}
+import { AnalysisEngine, createDefaultRegistry, createMemoryFileSystem } from "../core";
 
 function spec(paths: string[]): string {
     return [
@@ -36,50 +26,13 @@ public class TaskController {
 }
 `;
 
-function build(
-    contents: Record<string, string>,
-    options: { failOpenApi?: boolean } = {},
-): ApiDiscoveryService {
-    const names = Object.keys(contents);
-    const read = async (uri: vscode.Uri): Promise<Uint8Array> => {
-        const key = names.find(n => uri.path.endsWith(`/${n}`));
-
-        if (!key) {
-            throw new Error("missing");
-        }
-
-        return Buffer.from(contents[key]);
-    };
-
-    const specFs: DiscoveryFileSystem = {
-        hasWorkspace: () => true,
-        findFiles: async () => {
-            if (options.failOpenApi) {
-                throw new Error("boom");
-            }
-
-            return names.filter(n => /\.(ya?ml|json)$/.test(n)).map(file);
-        },
-        readFile: read,
-    };
-
-    const javaFs: SourceFileSystem = {
-        hasWorkspace: () => true,
-        findJavaFiles: async () => names.filter(n => n.endsWith(".java")).map(file),
-        readFile: read,
-    };
-
-    return new ApiDiscoveryService(new DiscoveryManager(undefined, specFs), new SpringDiscovery(javaFs));
+function build(files: Record<string, string>, registry = createDefaultRegistry()): ApiDiscoveryService {
+    return new ApiDiscoveryService(new AnalysisEngine(registry), () => createMemoryFileSystem(files));
 }
 
 suite("ApiDiscoveryService", () => {
     test("combines OpenAPI and Spring discovery and corroborates matching routes", async () => {
-        const service = build({
-            "openapi.yaml": spec(["/api/tasks/{id}"]),
-            "TaskController.java": controller,
-        });
-
-        const result = await service.discoverWorkspace();
+        const result = await build({ "openapi.yaml": spec(["/api/tasks/{id}"]), "TaskController.java": controller }).discoverWorkspace();
         const get = result.endpoints.find(e => e.method === "GET");
         const del = result.endpoints.find(e => e.method === "DELETE");
 
@@ -88,47 +41,37 @@ suite("ApiDiscoveryService", () => {
         assert.equal(get?.confidence, "high");
         assert.equal(get?.corroboratedBy?.[0].framework, "spring-boot");
         assert.equal(del?.framework, "spring-boot");
-        assert.deepEqual(result.sourceFiles.sort(), ["TaskController.java", "openapi.yaml"]);
+        assert.deepEqual([...result.sourceFiles].sort(), ["TaskController.java", "openapi.yaml"]);
     });
 
     test("handles multiple specifications in one workspace", async () => {
-        const service = build({
-            "a.yaml": spec(["/a"]),
-            "b.yaml": spec(["/b"]),
-        });
-
-        const result = await service.discoverWorkspace();
+        const result = await build({ "a.yaml": spec(["/a"]), "b.yaml": spec(["/b"]) }).discoverWorkspace();
 
         assert.deepEqual(result.endpoints.map(e => e.path).sort(), ["/a", "/b"]);
     });
 
     test("reports duplicate routes defined in more than one specification", async () => {
-        const service = build({
-            "a.yaml": spec(["/same"]),
-            "b.yaml": spec(["/same"]),
-        });
-
-        const result = await service.discoverWorkspace();
+        const result = await build({ "a.yaml": spec(["/same"]), "b.yaml": spec(["/same"]) }).discoverWorkspace();
 
         assert.equal(result.endpoints.length, 2);
-        assert.ok(result.warnings.some(w => /GET \/same is defined in more than one place|defined in 2 places/.test(w)), result.warnings.join("|"));
+        assert.ok(result.warnings.some(w => /GET \/same is defined in/.test(w)), result.warnings.join("|"));
     });
 
     test("isolates a failing adapter", async () => {
-        const service = build({ "TaskController.java": controller }, { failOpenApi: true });
+        const registry = createDefaultRegistry().registerApiProvider({
+            id: "zz-broken", displayName: "broken", capabilities: [],
+            appliesTo: () => true,
+            discover: async () => { throw new Error("boom"); },
+        });
 
-        const result = await service.discoverWorkspace();
+        const result = await build({ "TaskController.java": controller }, registry).discoverWorkspace();
 
         assert.equal(result.endpoints.length, 2);
+        assert.ok(result.warnings.some(w => /zz-broken failed: boom/.test(w)));
     });
 
     test("does not crash on a malformed specification", async () => {
-        const service = build({
-            "broken.yaml": "openapi: 3.0.3\npaths: [unclosed",
-            "TaskController.java": controller,
-        });
-
-        const result = await service.discoverWorkspace();
+        const result = await build({ "broken.yaml": "openapi: 3.0.3\npaths: [unclosed", "TaskController.java": controller }).discoverWorkspace();
 
         assert.equal(result.endpoints.length, 2);
     });
@@ -145,5 +88,22 @@ suite("ApiDiscoveryService", () => {
 
         assert.equal(result.endpoints.length, 0);
         assert.ok(result.warnings.length > 0);
+    });
+
+    test("explains when no workspace is open", async () => {
+        const service = new ApiDiscoveryService(new AnalysisEngine(createDefaultRegistry()), () => undefined);
+        const result = await service.discoverWorkspace();
+
+        assert.deepEqual(result.endpoints, []);
+        assert.match(result.warnings[0], /No workspace is open/);
+    });
+
+    test("stops early when cancelled", async () => {
+        const controllerSignal = new AbortController();
+        controllerSignal.abort();
+
+        const result = await build({ "TaskController.java": controller }).discoverWorkspace(controllerSignal.signal);
+
+        assert.deepEqual(result.endpoints, []);
     });
 });

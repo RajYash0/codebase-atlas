@@ -1,36 +1,64 @@
 import type * as vscode from "vscode";
 
+import { combineApiResults } from "../../core/api/combine";
+import type { AnalysisEngine } from "../../core/engine";
+import type { WorkspaceFileSystem } from "../../core/fileIndex";
+import { getEngine } from "../../integration/analysis";
+import { createVsCodeFileSystem } from "../../integration/vscodeFileSystem";
 import { DiscoveryManager } from "./discoveryManager";
-import { SpringDiscovery } from "./springDiscovery";
-import { mergeEndpoints } from "./endpointMerger";
 
-import type { ApiDiscoveryResult, ApiEndpoint } from "../types";
+import type { ApiDiscoveryResult } from "../types";
 
 /**
- * Runs every discovery adapter and merges their output into one
- * shared model. Adapters stay independent of each other and of the UI.
+ * Runs API discovery through the universal engine and merges the result with
+ * any manually selected specifications.
  *
- * Manually selected specifications are remembered for the session and
- * included in every later scan.
+ * Providers (OpenAPI, Spring Boot, and any added later) live in the core as
+ * ApiDiscoveryProvider adapters; this class only bridges them to VS Code and
+ * remembers manual selections for the session.
  */
 export class ApiDiscoveryService {
     private readonly manualSpecifications = new Map<string, ApiDiscoveryResult>();
 
     public constructor(
+        private readonly engine: AnalysisEngine = getEngine(),
+        private readonly createFileSystem: () => WorkspaceFileSystem | undefined = createVsCodeFileSystem,
         private readonly openApi: DiscoveryManager = new DiscoveryManager(),
-        private readonly spring: SpringDiscovery = new SpringDiscovery(),
     ) {}
 
-    /** Scans the workspace with all adapters. */
-    public async discoverWorkspace(
-        isCancelled: () => boolean = () => false,
-    ): Promise<ApiDiscoveryResult> {
-        const [specs, source] = await Promise.all([
-            this.safely("OpenAPI", () => this.openApi.discoverWorkspace()),
-            this.safely("Spring Boot", () => this.spring.discoverWorkspace(isCancelled)),
-        ]);
+    /** Scans the workspace with every registered API provider. */
+    public async discoverWorkspace(signal?: AbortSignal): Promise<ApiDiscoveryResult> {
+        const fileSystem = this.createFileSystem();
 
-        return this.combine([specs, source, ...this.manualSpecifications.values()]);
+        if (!fileSystem) {
+            return this.combine([
+                {
+                    endpoints: [],
+                    sourceFiles: [],
+                    warnings: ["No workspace is open. Open a folder before scanning for APIs."],
+                    discoveredAt: Date.now(),
+                },
+                ...this.manualSpecifications.values(),
+            ]);
+        }
+
+        const analysis = await this.engine.analyze({
+            fileSystem,
+            signal,
+            include: { dependencies: false, imports: false, api: true },
+        });
+
+        // Adapter failures are shown in the explorer's warning list.
+        const failures: ApiDiscoveryResult = {
+            endpoints: [],
+            sourceFiles: [],
+            warnings: analysis.warnings
+                .filter(warning => warning.code === "adapter-failed")
+                .map(warning => warning.message),
+            discoveredAt: Date.now(),
+        };
+
+        return this.combine([analysis.api, failures, ...this.manualSpecifications.values()]);
     }
 
     /**
@@ -41,7 +69,18 @@ export class ApiDiscoveryService {
         file: vscode.Uri,
         current?: ApiDiscoveryResult,
     ): Promise<ApiDiscoveryResult> {
-        const result = await this.safely("OpenAPI", () => this.openApi.discoverFile(file));
+        let result: ApiDiscoveryResult;
+
+        try {
+            result = await this.openApi.discoverFile(file);
+        } catch (error: unknown) {
+            result = {
+                endpoints: [],
+                sourceFiles: [],
+                warnings: [`OpenAPI discovery failed: ${error instanceof Error ? error.message : String(error)}`],
+                discoveredAt: Date.now(),
+            };
+        }
 
         if (result.endpoints.length > 0) {
             this.manualSpecifications.set(file.toString(), result);
@@ -51,43 +90,6 @@ export class ApiDiscoveryService {
     }
 
     private combine(results: ApiDiscoveryResult[]): ApiDiscoveryResult {
-        const endpoints: ApiEndpoint[] = results.flatMap(r => r.endpoints);
-        const merged = mergeEndpoints(endpoints);
-
-        // "No OpenAPI specs found" is noise when source discovery found APIs.
-        const adapterWarnings = results
-            .flatMap(r => r.warnings)
-            .filter(warning =>
-                merged.endpoints.length === 0 ||
-                !warning.startsWith("No supported OpenAPI specifications"),
-            );
-
-        return {
-            endpoints: merged.endpoints,
-            sourceFiles: [...new Set(results.flatMap(r => r.sourceFiles))],
-            warnings: [...new Set([...adapterWarnings, ...merged.warnings])],
-            discoveredAt: Date.now(),
-        };
-    }
-
-    /** One failing adapter must not take down the others. */
-    private async safely(
-        label: string,
-        run: () => Promise<ApiDiscoveryResult>,
-    ): Promise<ApiDiscoveryResult> {
-        try {
-            return await run();
-        } catch (error: unknown) {
-            return {
-                endpoints: [],
-                sourceFiles: [],
-                warnings: [
-                    `${label} discovery failed: ${
-                        error instanceof Error ? error.message : String(error)
-                    }`,
-                ],
-                discoveredAt: Date.now(),
-            };
-        }
+        return combineApiResults(results);
     }
 }
