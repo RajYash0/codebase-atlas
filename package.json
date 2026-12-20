@@ -3,6 +3,25 @@
   "displayName": "Codebase Atlas",
   "description": "Understand, navigate and operate any codebase: technologies, dependencies, APIs and architecture",
   "version": "0.0.7",
+  "publisher": "RajYash0",
+  "icon": "media/icon.png",
+  "keywords": [
+    "codebase",
+    "architecture",
+    "dependency-analysis",
+    "api-explorer",
+    "developer-tools",
+    "code-intelligence"
+  ],
+  "license": "MIT",
+  "repository": {
+  "type": "git",
+    "url": "https://github.com/RajYash0/codebase-atlas"
+  },
+  "bugs": {
+    "url": "https://github.com/RajYash0/codebase-atlas/issues"
+  },
+  "homepage": "https://github.com/RajYash0/codebase-atlas#readme",
   "engines": {
     "vscode": "^1.140.0"
   },
