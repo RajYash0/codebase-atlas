@@ -4,6 +4,51 @@ All notable changes to the "codebase-atlas" extension will be documented in this
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.0.8] - Architecture Graph and Runtime Dashboard overhaul
+
+### Architecture Graph
+
+- Files are grouped by the projects the universal core detects (any language or
+  monorepo layout) instead of the hard-coded `frontend/` and `backend/` folders.
+  A **Projects / Folders** switch regroups the same graph by directory.
+- Click a file to trace what it imports and what imports it; **Transitive**
+  depth shows the full chain and a **blast radius** (how many files are affected
+  if it changes). **Isolate** shows only that neighbourhood.
+- Circular dependencies are detected (strongly connected components), highlighted
+  in red and summarised; **Cycles only** filters to them.
+- Collapse a group into a single node (aggregated links with counts), hide
+  groups, **Collapse all / Expand all**. Large workspaces open collapsed.
+- Search (`/`), details side panel (open, reveal, copy path), insight bar with
+  most depended-on files, minimap, zoom to cursor, drag nodes, keyboard shortcuts.
+- Layered layout with crossing reduction (left-to-right or top-to-bottom) and a
+  force-directed layout with group clustering.
+- Export the graph as SVG or PNG. Refresh re-analyses without closing the panel.
+- Multi-root workspaces open the right folder; the webview has a strict CSP.
+
+### Runtime Dashboard
+
+- Detection now covers npm, yarn, pnpm and bun (lockfile or `packageManager`),
+  Deno, Spring Boot, Quarkus and Micronaut (Maven/Gradle), Django, FastAPI and
+  Flask (using a local virtual environment when present), Go (including `cmd/*`),
+  Rust, ASP.NET Core, Docker Compose, Rails and Laravel. Maven aggregator POMs are
+  no longer offered as runnable.
+- New setting `codebase-atlas.runtime.customRuntimes` for anything else
+  (trusted workspaces only; commands run without a shell).
+- New: Restart, uptime, restart count, the exact command (copy as `cd ... &&`),
+  reveal folder, "Start all" starts servers before clients.
+- Redesigned UI: clickable status tiles, runtime filter, status pills, cards with
+  framework and manager badges.
+- Log viewer: ANSI colours, per-runtime and per-stream filters, search with
+  highlighting, error/warning levels, timestamps and wrap toggles, auto-scroll
+  that pauses when you scroll up, copy and save visible lines, 5000-line buffer.
+- The runtime list refreshes when manifests change; log traffic is batched.
+
+### Internal
+
+- `src/graph/graphModel.ts` (pure, unit-tested) builds the graph model.
+- Webview scripts and styles moved to `media/graph` and `media/dashboard`.
+- New unit tests for the graph model, the runtime detector and command parsing.
+
 ## [0.0.7] - Universal Core
 
 ### Added

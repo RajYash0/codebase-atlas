@@ -1,10 +1,10 @@
 import * as vscode from 'vscode';
 
 import { analyzeProject } from './projectAnalyzer';
-import { analyzeDependencies } from './dependencyAnalyzer';
+import { analyzeArchitecture, analyzeDependencies } from './dependencyAnalyzer';
 import { analyzeWorkspace } from './integration/analysis';
 import { registerUniversalCommands } from './integration/universalCommands';
-import { createGraphPanel } from './graphPanel';
+import { showGraphPanel } from './graphPanel';
 
 import { detectRuntimeProjects } from './runtime/runtimeDetector';
 import { ProcessManager } from './runtime/processManager';
@@ -580,11 +580,10 @@ function registerArchitectureGraph(
         'codebase-atlas.showArchitectureGraph',
         async () => {
             try {
-                const dependencies = await analyzeDependencies();
-
-                createGraphPanel(
+                // The panel loads (and reloads on Refresh) its own data.
+                showGraphPanel(
                     context.extensionUri,
-                    dependencies
+                    analyzeArchitecture
                 );
             } catch (error) {
                 console.error(

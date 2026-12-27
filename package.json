@@ -2,7 +2,7 @@
   "name": "codebase-atlas",
   "displayName": "Codebase Atlas",
   "description": "Understand, navigate and operate any codebase: technologies, dependencies, APIs and architecture",
-  "version": "0.0.7",
+  "version": "0.0.8",
   "publisher": "RajYash0",
   "icon": "media/icon.png",
   "keywords": [
@@ -15,7 +15,7 @@
   ],
   "license": "MIT",
   "repository": {
-  "type": "git",
+    "type": "git",
     "url": "https://github.com/RajYash0/codebase-atlas"
   },
   "bugs": {
@@ -119,6 +119,46 @@
           "minimum": 1,
           "maximum": 300,
           "description": "Timeout for requests sent from the API Explorer."
+        },
+        "codebase-atlas.runtime.customRuntimes": {
+          "type": "array",
+          "default": [],
+          "markdownDescription": "Extra runtimes to show in the **Runtime Dashboard**, for anything Atlas does not detect on its own. Each entry needs a `name` and a `command`; optional: `cwd` (relative to the workspace), `url` (used as the readiness probe and the *Open* link) and `type` (`frontend`, `backend`, `infrastructure`). Commands are split into arguments and run without a shell. Only used in trusted workspaces.",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "command"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "Name shown on the dashboard card."
+              },
+              "command": {
+                "type": "string",
+                "description": "Command line, for example: python worker.py --port 9000"
+              },
+              "cwd": {
+                "type": "string",
+                "description": "Working directory relative to the workspace folder."
+              },
+              "url": {
+                "type": "string",
+                "description": "URL the app serves on, for example http://localhost:9000. Must answer with a successful status."
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "frontend",
+                  "backend",
+                  "infrastructure",
+                  "unknown"
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
         }
       }
     }

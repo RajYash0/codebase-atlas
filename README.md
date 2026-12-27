@@ -18,6 +18,29 @@ explore the HTTP APIs it exposes.
 | 0.0.5 | Runtime manager: detect, start, stop and monitor processes | `Detect Runtimes`, `Start Runtime`, `Stop Runtime`, `Stop All Runtimes`, `Show Runtime Status`, `Show Runtime Logs`, `Runtime Dashboard` |
 | 0.0.6 | API Explorer (below) | `Open API Explorer`, `Scan for APIs`, `Add API Specification`, `Show API Report` |
 | 0.0.7 | **Universal Core** (below) | `Show Technologies & Capabilities`, `Show Package Dependencies`; `atlas` CLI |
+| 0.0.8 | **Graph and Dashboard overhaul** (below) | `Show Architecture Graph`, `Runtime Dashboard` |
+
+## Architecture Graph and Runtime Dashboard (v0.0.8)
+
+**Architecture Graph.** Files are grouped by detected project (or by folder), so it
+works for any layout, not only `frontend/` + `backend/`. Click a file to see what it
+uses and what uses it, switch to transitive depth to see its blast radius, spot circular
+dependencies, collapse groups, search with `/`, drag nodes, switch between layered and
+force layouts, and export SVG or PNG. Shortcuts: `/` search, `F` fit, `L` layout,
+`C` cycles only, `O` open, `Esc` clear.
+
+**Runtime Dashboard.** Detects npm/yarn/pnpm/bun, Deno, Spring Boot, Quarkus, Micronaut,
+Django, FastAPI, Flask, Go, Rust, ASP.NET Core, Docker Compose, Rails and Laravel
+projects. Start, stop and restart them from one place with live, searchable,
+colour-aware logs. Add anything else with `codebase-atlas.runtime.customRuntimes`:
+
+```json
+"codebase-atlas.runtime.customRuntimes": [
+  { "name": "worker", "command": "python worker.py --port 9000", "cwd": "services/worker", "url": "http://localhost:9000", "type": "backend" }
+]
+```
+
+Everything runs locally; custom runtimes are only used in trusted workspaces.
 
 ## Universal Core (v0.0.7)
 

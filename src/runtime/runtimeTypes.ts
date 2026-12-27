@@ -16,6 +16,7 @@ export type RuntimeStatus =
 export type RuntimeType =
     | 'frontend'
     | 'backend'
+    | 'infrastructure'
     | 'unknown';
 
 /**
@@ -23,8 +24,20 @@ export type RuntimeType =
  */
 export type RuntimeManagerKind =
     | 'npm'
+    | 'yarn'
+    | 'pnpm'
+    | 'bun'
+    | 'deno'
     | 'maven'
     | 'gradle'
+    | 'python'
+    | 'go'
+    | 'cargo'
+    | 'dotnet'
+    | 'docker'
+    | 'ruby'
+    | 'php'
+    | 'custom'
     | 'unknown';
 
 /**
@@ -46,6 +59,16 @@ export interface RuntimeProject {
     manager: RuntimeManagerKind;
     directory: string;
     startCommand: RuntimeCommand;
+    /** Human-readable framework, for example "Spring Boot" or "Vite". */
+    framework?: string;
+    /**
+     * URL the application is expected to serve on. When set it is also used
+     * as the readiness probe, so only provide it when it answers with a
+     * successful status.
+     */
+    url?: string;
+    /** "configured" for runtimes the user declared in settings. */
+    source?: 'detected' | 'configured';
 }
 
 /**

@@ -1,7 +1,13 @@
 import * as vscode from 'vscode';
 
 import { ProcessManager } from './processManager';
-import { detectRuntimeProjects } from './runtimeDetector';
+import { formatCommandLine } from './commandLine';
+import {
+    createConfiguredRuntimes,
+    detectRuntimeProjects
+} from './runtimeDetector';
+import { createNonce, renderWebviewHtml } from '../ui/webviewHtml';
+import { getDashboardBody } from './dashboardHtml';
 
 import type {
     RuntimeProject,
@@ -28,12 +34,33 @@ interface ProcessSnapshot {
     exitCode?: number | null;
     error?: string;
     url?: string;
+    port?: number;
+    commandLine: string;
+    /** ISO time the current run began; cleared when it ends. */
+    startedAt?: string;
+    restarts: number;
 }
 
 interface DashboardMessage {
     type?: string;
     projectId?: string;
+    text?: string;
+    suggestedName?: string;
 }
+
+/** Start order for "Start All": servers before the clients that call them. */
+const START_ORDER: Record<string, number> = {
+    infrastructure: 0,
+    backend: 1,
+    unknown: 2,
+    frontend: 3
+};
+
+/** Files whose changes can alter what the detector finds. */
+const MANIFEST_GLOB =
+    '**/{package.json,pom.xml,build.gradle,build.gradle.kts,go.mod,Cargo.toml,' +
+    'pyproject.toml,requirements.txt,Pipfile,manage.py,compose.y*ml,' +
+    'docker-compose.y*ml,*.csproj,Gemfile,artisan,composer.json,deno.json,deno.jsonc}';
 
 interface PackageJson {
     scripts?: Record<string, string>;
@@ -57,7 +84,15 @@ export class RuntimeDashboardProvider {
     private readonly pendingStops = new Set<string>();
     private readonly logBuffers = new Map<string, string>();
 
-    private readonly maxLogs = 1000;
+    private readonly maxLogs = 3000;
+
+    private readonly startedAt = new Map<string, string>();
+    private readonly restartCounts = new Map<string, number>();
+
+    private pendingLogs: DashboardLog[] = [];
+    private logFlushTimer: ReturnType<typeof setTimeout> | undefined;
+    private refreshTimer: ReturnType<typeof setTimeout> | undefined;
+    private warnedUntrusted = false;
 
     private refreshOperation: Promise<void> | undefined;
     private stopAllOperation: Promise<void> | undefined;
@@ -71,12 +106,39 @@ export class RuntimeDashboardProvider {
         this.processManager.on('managerError', this.handleManagerError);
         this.processManager.on('managerLog', this.handleManagerLog);
 
+        const refresh = (): void => {
+            void this.refreshProjects().catch(error => {
+                this.reportError(error);
+            });
+        };
+
         this.disposables.push(
-            vscode.workspace.onDidChangeWorkspaceFolders(() => {
-                void this.refreshProjects().catch(error => {
-                    this.reportError(error);
-                });
+            vscode.workspace.onDidChangeWorkspaceFolders(refresh),
+            vscode.workspace.onDidGrantWorkspaceTrust(refresh),
+            vscode.workspace.onDidChangeConfiguration(event => {
+                if (event.affectsConfiguration('codebase-atlas.runtime')) {
+                    refresh();
+                }
             })
+        );
+
+        // Keep the detected list in step with manifest changes while the
+        // dashboard is open.
+        const watcher = vscode.workspace.createFileSystemWatcher(MANIFEST_GLOB);
+        const scheduleRefresh = (): void => {
+            if (!this.panel) {
+                return;
+            }
+
+            clearTimeout(this.refreshTimer);
+            this.refreshTimer = setTimeout(refresh, 1000);
+        };
+
+        this.disposables.push(
+            watcher,
+            watcher.onDidCreate(scheduleRefresh),
+            watcher.onDidChange(scheduleRefresh),
+            watcher.onDidDelete(scheduleRefresh)
         );
     }
 
@@ -94,12 +156,18 @@ export class RuntimeDashboardProvider {
             {
                 enableScripts: true,
                 retainContextWhenHidden: true,
-                localResourceRoots: []
+                localResourceRoots: [
+                    vscode.Uri.joinPath(
+                        this.context.extensionUri,
+                        'media',
+                        'dashboard'
+                    )
+                ]
             }
         );
 
         this.panel.iconPath = new vscode.ThemeIcon('dashboard');
-        this.panel.webview.html = this.getHtml();
+        this.panel.webview.html = this.getHtml(this.panel.webview);
 
         this.disposables.push(
             this.panel.webview.onDidReceiveMessage(
@@ -128,6 +196,9 @@ export class RuntimeDashboardProvider {
             disposable.dispose();
         }
 
+        clearTimeout(this.logFlushTimer);
+        clearTimeout(this.refreshTimer);
+
         this.panel?.dispose();
         this.panel = undefined;
     }
@@ -135,6 +206,16 @@ export class RuntimeDashboardProvider {
     private readonly handleStatus = (
         event: RuntimeStatusEvent
     ): void => {
+        if (event.status === 'starting') {
+            this.startedAt.set(event.projectId, new Date().toISOString());
+        } else if (
+            event.status === 'stopped' ||
+            event.status === 'failed' ||
+            event.status === 'detected'
+        ) {
+            this.startedAt.delete(event.projectId);
+        }
+
         this.postMessage({
             type: 'status',
             event: {
@@ -153,12 +234,7 @@ export class RuntimeDashboardProvider {
         event: RuntimeLogEvent
     ): void => {
         this.rememberLog(event);
-
-        this.postMessage({
-            type: 'log',
-            log: this.toDashboardLog(event)
-        });
-
+        this.queueLog(this.toDashboardLog(event));
         this.inspectLogForUrl(event);
     };
 
@@ -195,6 +271,22 @@ export class RuntimeDashboardProvider {
 
                 case 'startAll':
                     await this.startAll();
+                    break;
+
+                case 'restart':
+                    await this.restartRuntime(message.projectId);
+                    break;
+
+                case 'revealFolder':
+                    await this.revealFolder(message.projectId);
+                    break;
+
+                case 'copyCommand':
+                    await this.copyCommand(message.projectId);
+                    break;
+
+                case 'saveLogs':
+                    await this.saveLogs(message.text, message.suggestedName);
                     break;
 
                 case 'stopAll': {
@@ -276,9 +368,23 @@ export class RuntimeDashboardProvider {
             return;
         }
 
-        this.projects = await detectRuntimeProjects(
+        const detected = await detectRuntimeProjects(
             workspace.uri.fsPath
         );
+
+        const configured = this.readConfiguredRuntimes(
+            workspace.uri.fsPath
+        );
+
+        const merged = new Map<string, RuntimeProject>();
+
+        for (const project of [...detected, ...configured]) {
+            if (!merged.has(project.id)) {
+                merged.set(project.id, project);
+            }
+        }
+
+        this.projects = [...merged.values()];
 
         await this.discoverConfiguredUrls();
 
@@ -433,8 +539,13 @@ export class RuntimeDashboardProvider {
             throw new Error('No runnable projects were detected.');
         }
 
+        const ordered = [...this.projects].sort(
+            (a, b) =>
+                (START_ORDER[a.type] ?? 2) - (START_ORDER[b.type] ?? 2)
+        );
+
         const results = await Promise.allSettled(
-            this.projects.map(project => this.startRuntime(project.id))
+            ordered.map(project => this.startRuntime(project.id))
         );
 
         const failures = results.filter(
@@ -576,13 +687,19 @@ export class RuntimeDashboardProvider {
                 item => item.project.id === project.id
             );
 
+            const url = this.discoveredUrls.get(project.id);
+
             return {
                 project,
                 status: process?.status ?? 'detected',
                 pid: process?.pid,
                 exitCode: process?.exitCode,
                 error: process?.error,
-                url: this.discoveredUrls.get(project.id)
+                url,
+                port: url ? this.portOf(url) : undefined,
+                commandLine: formatCommandLine(project.startCommand),
+                startedAt: this.startedAt.get(project.id),
+                restarts: this.restartCounts.get(project.id) ?? 0
             };
         });
     }
@@ -619,10 +736,7 @@ export class RuntimeDashboardProvider {
             );
         }
 
-        this.postMessage({
-            type: 'log',
-            log: event
-        });
+        this.queueLog(event);
     }
 
     private toDashboardLog(
@@ -765,6 +879,22 @@ export class RuntimeDashboardProvider {
     private async getHealthCheckUrl(
         project: RuntimeProject
     ): Promise<string | undefined> {
+        // A URL the user declared is trusted as the readiness probe.
+        if (project.url) {
+            return project.url;
+        }
+
+        // Only Node.js projects and Spring Boot have a dependable probe.
+        // Other ecosystems report their URL in the process output instead,
+        // and probing a guessed path could mark a healthy server as failed.
+        const nodeLike = ['npm', 'yarn', 'pnpm', 'bun'].includes(
+            project.manager
+        );
+
+        if (!nodeLike && project.framework !== 'Spring Boot') {
+            return undefined;
+        }
+
         if (project.type === 'frontend') {
             const packageJson = await this.readPackageJson(project);
 
@@ -976,6 +1106,19 @@ export class RuntimeDashboardProvider {
                 continue;
             }
 
+            if (project.url) {
+                this.discoveredUrls.set(project.id, project.url);
+                continue;
+            }
+
+            const isJavaOrNode =
+                ['npm', 'yarn', 'pnpm', 'bun', 'maven', 'gradle']
+                    .includes(project.manager);
+
+            if (!isJavaOrNode) {
+                continue;
+            }
+
             if (project.type === 'backend') {
                 const config = await this.readSpringConfiguration(project);
 
@@ -1041,562 +1184,191 @@ export class RuntimeDashboardProvider {
             : String(error);
     }
 
-    private getHtml(): string {
-        const nonce = getNonce();
-
-        return /* html */ `
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta
-        http-equiv="Content-Security-Policy"
-        content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}';"
-    >
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Codebase Atlas Runtime Dashboard</title>
-
-    <style>
-        :root {
-            color-scheme: light dark;
-            --border: var(--vscode-panel-border);
-            --muted: var(--vscode-descriptionForeground);
-            --surface: var(--vscode-editorWidget-background);
-            --success: var(--vscode-testing-iconPassed, #3fb950);
-            --warning: var(--vscode-editorWarning-foreground, #d29922);
-            --danger: var(--vscode-errorForeground, #f85149);
-        }
-
-        * { box-sizing: border-box; }
-
-        body {
-            margin: 0;
-            padding: 24px;
-            color: var(--vscode-foreground);
-            background: var(--vscode-editor-background);
-            font-family: var(--vscode-font-family);
-            font-size: var(--vscode-font-size);
-        }
-
-        header, .section-heading, .logs-toolbar {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            flex-wrap: wrap;
-            gap: 12px;
-        }
-
-        header { margin-bottom: 24px; }
-        h1 { margin: 0 0 8px; font-size: 25px; }
-        h2 { font-size: 16px; }
-        .muted, .subtitle { color: var(--muted); }
-
-        .toolbar, .actions, .card-actions {
-            display: flex;
-            flex-wrap: wrap;
-            gap: 8px;
-        }
-
-        button {
-            padding: 7px 12px;
-            border: 1px solid var(--vscode-button-border, transparent);
-            border-radius: 4px;
-            color: var(--vscode-button-foreground);
-            background: var(--vscode-button-background);
-            cursor: pointer;
-            font: inherit;
-        }
-
-        button:hover {
-            background: var(--vscode-button-hoverBackground);
-        }
-
-        button:disabled {
-            opacity: .45;
-            cursor: not-allowed;
-        }
-
-        button.secondary {
-            color: var(--vscode-button-secondaryForeground);
-            background: var(--vscode-button-secondaryBackground);
-        }
-
-        button.danger { color: white; background: #a1260d; }
-
-        .summary {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(125px, 1fr));
-            gap: 12px;
-            margin-bottom: 28px;
-        }
-
-        .metric, .runtime-card, .logs-panel {
-            border: 1px solid var(--border);
-            border-radius: 8px;
-            background: var(--surface);
-        }
-
-        .metric { padding: 16px; }
-
-        .metric-value {
-            display: block;
-            font-size: 27px;
-            font-weight: 600;
-            margin-bottom: 5px;
-        }
-
-        .metric-label { color: var(--muted); font-size: 12px; }
-
-        .runtime-grid {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(270px, 1fr));
-            gap: 14px;
-            margin-bottom: 28px;
-        }
-
-        .runtime-card { padding: 18px; min-width: 0; }
-
-        .card-top {
-            display: flex;
-            justify-content: space-between;
-            gap: 10px;
-            align-items: flex-start;
-        }
-
-        .card-title {
-            font-size: 16px;
-            font-weight: 600;
-            overflow-wrap: anywhere;
-        }
-
-        .badge {
-            display: inline-flex;
-            align-items: center;
-            gap: 6px;
-            padding: 5px 8px;
-            border-radius: 999px;
-            background: var(--vscode-badge-background);
-            color: var(--vscode-badge-foreground);
-            font-size: 11px;
-            white-space: nowrap;
-        }
-
-        .dot {
-            width: 7px;
-            height: 7px;
-            border-radius: 50%;
-            background: var(--muted);
-        }
-
-        .status-running .dot { background: var(--success); }
-        .status-starting .dot,
-        .status-checking .dot,
-        .status-stopping .dot { background: var(--warning); }
-        .status-failed .dot { background: var(--danger); }
-
-        .card-meta {
-            margin: 16px 0;
-            display: grid;
-            gap: 8px;
-            color: var(--muted);
-            font-size: 12px;
-            overflow-wrap: anywhere;
-        }
-
-        .card-meta strong {
-            color: var(--vscode-foreground);
-            font-weight: 500;
-        }
-
-        .card-error, .notice { color: var(--danger); }
-        .card-actions { margin-top: 16px; }
-
-        .empty {
-            padding: 28px 16px;
-            text-align: center;
-            color: var(--muted);
-            border: 1px dashed var(--border);
-            border-radius: 8px;
-        }
-
-        .logs-panel { overflow: hidden; }
-        .logs-toolbar { padding: 12px; border-bottom: 1px solid var(--border); }
-
-        .log-list {
-            max-height: 330px;
-            overflow: auto;
-            padding: 12px;
-            font-family: var(--vscode-editor-font-family, monospace);
-            font-size: 12px;
-        }
-
-        .log-entry {
-            display: grid;
-            grid-template-columns: 75px 110px minmax(0, 1fr);
-            gap: 8px;
-            padding: 4px 0;
-            white-space: pre-wrap;
-            overflow-wrap: anywhere;
-        }
-
-        .log-time, .log-project { color: var(--muted); }
-        .log-stderr { color: var(--danger); }
-        .log-system { color: var(--vscode-textLink-foreground); }
-        .log-empty { color: var(--muted); padding: 12px 0; }
-
-        @media (max-width: 600px) {
-            body { padding: 14px; }
-            .log-entry { grid-template-columns: 65px minmax(0, 1fr); }
-            .log-project { display: none; }
-        }
-    </style>
-</head>
-
-<body>
-    <header>
-        <div>
-            <h1>Runtime Dashboard</h1>
-            <div id="workspace" class="subtitle">Loading workspace...</div>
-        </div>
-        <div class="toolbar">
-            <button id="startAll">▶ Start All</button>
-            <button id="stopAll" class="danger">■ Stop All</button>
-            <button id="refresh" class="secondary">↻ Refresh</button>
-        </div>
-    </header>
-
-    <div id="notice" class="notice" role="alert" hidden></div>
-
-    <section class="summary" aria-label="Runtime summary">
-        <div class="metric"><span id="countDetected" class="metric-value">0</span><span class="metric-label">Detected</span></div>
-        <div class="metric"><span id="countRunning" class="metric-value">0</span><span class="metric-label">Running</span></div>
-        <div class="metric"><span id="countChecking" class="metric-value">0</span><span class="metric-label">Checking Health</span></div>
-        <div class="metric"><span id="countStarting" class="metric-value">0</span><span class="metric-label">Starting / Stopping</span></div>
-        <div class="metric"><span id="countStopped" class="metric-value">0</span><span class="metric-label">Stopped</span></div>
-        <div class="metric"><span id="countFailed" class="metric-value">0</span><span class="metric-label">Failed</span></div>
-    </section>
-
-    <section>
-        <div class="section-heading">
-            <h2>Detected Runtimes</h2>
-            <span id="runtimeCount" class="muted">0 projects</span>
-        </div>
-        <div id="runtimeGrid" class="runtime-grid">
-            <div class="empty">Discovering projects...</div>
-        </div>
-    </section>
-
-    <section>
-        <div class="section-heading">
-            <h2>Runtime Logs</h2>
-            <span class="muted">Live process output</span>
-        </div>
-        <div class="logs-panel">
-            <div class="logs-toolbar">
-                <label><input id="autoScroll" type="checkbox" checked> Auto-scroll</label>
-                <div class="actions">
-                    <button id="showLogs" class="secondary">Open Output Channel</button>
-                    <button id="clearLogs" class="secondary">Clear Logs</button>
-                </div>
-            </div>
-            <div id="logList" class="log-list" aria-live="polite">
-                <div class="log-empty">No runtime logs yet.</div>
-            </div>
-        </div>
-    </section>
-
-    <script nonce="${nonce}">
-    (function () {
-        const vscode = acquireVsCodeApi();
-
-        let projects = [];
-        let processes = [];
-        let logs = [];
-        let stopAllInProgress = false;
-
-        const $ = id => document.getElementById(id);
-
-        const statusOrder = [
-            'detected', 'starting', 'checking', 'running',
-            'stopping', 'stopped', 'failed'
-        ];
-
-        function send(type, projectId) {
-            vscode.postMessage({ type, projectId });
-        }
-
-        function escapeHtml(value) {
-            return String(value ?? '').replace(/[&<>"']/g, char => ({
-                '&': '&amp;',
-                '<': '&lt;',
-                '>': '&gt;',
-                '"': '&quot;',
-                "'": '&#39;'
-            })[char]);
-        }
-
-        function getProcess(projectId) {
-            return processes.find(item => item.project.id === projectId);
-        }
-
-        function getStatus(projectId) {
-            return getProcess(projectId)?.status ?? 'detected';
-        }
-
-        function renderSummary() {
-            const counts = {
-                detected: 0, starting: 0, checking: 0,
-                running: 0, stopping: 0, stopped: 0, failed: 0
-            };
-
-            projects.forEach(project => {
-                const status = getStatus(project.id);
-                counts[status] = (counts[status] ?? 0) + 1;
-            });
-
-            $('countDetected').textContent = counts.detected;
-            $('countRunning').textContent = counts.running;
-            $('countChecking').textContent = counts.checking;
-            $('countStarting').textContent = counts.starting + counts.stopping;
-            $('countStopped').textContent = counts.stopped;
-            $('countFailed').textContent = counts.failed;
-
-            const active = processes.some(item =>
-                ['starting', 'checking', 'running', 'stopping', 'failed']
-                    .includes(item.status)
-            );
-
-            $('stopAll').disabled = !active || stopAllInProgress;
-            $('startAll').disabled = stopAllInProgress;
-
-            $('runtimeCount').textContent =
-                projects.length +
-                (projects.length === 1 ? ' project' : ' projects');
-        }
-
-        function renderCards() {
-            const grid = $('runtimeGrid');
-
-            if (projects.length === 0) {
-                grid.innerHTML =
-                    '<div class="empty">No runnable projects detected. Open a project workspace and refresh.</div>';
-                renderSummary();
-                return;
-            }
-
-            const ordered = [...projects].sort((a, b) =>
-                statusOrder.indexOf(getStatus(a.id)) -
-                statusOrder.indexOf(getStatus(b.id))
-            );
-
-            grid.innerHTML = ordered.map(project => {
-                const process = getProcess(project.id);
-                const status = process?.status ?? 'detected';
-                const url = process?.url;
-                const pid = process?.pid;
-                const error = process?.error;
-
-                const active = [
-                    'starting', 'checking', 'running'
-                ].includes(status);
-
-                const startDisabled =
-                    active ||
-                    status === 'stopping' ||
-                    stopAllInProgress;
-
-                const stopDisabled =
-                    (!active && status !== 'stopping' && status !== 'failed') ||
-                    stopAllInProgress;
-
-                return \`
-                    <article class="runtime-card">
-                        <div class="card-top">
-                            <div>
-                                <div class="card-title">\${escapeHtml(project.name)}</div>
-                                <div class="muted">\${escapeHtml(project.type)} · \${escapeHtml(project.manager)}</div>
-                            </div>
-                            <span class="badge status-\${escapeHtml(status)}">
-                                <span class="dot"></span>\${escapeHtml(status.toUpperCase())}
-                            </span>
-                        </div>
-                        <div class="card-meta">
-                            <div>Directory: <strong>\${escapeHtml(project.directory)}</strong></div>
-                            <div>PID: <strong>\${pid ?? 'Not available'}</strong></div>
-                            <div>URL: <strong>\${url ? escapeHtml(url) : 'Not detected'}</strong></div>
-                            \${error ? '<div class="card-error">' + escapeHtml(error) + '</div>' : ''}
-                        </div>
-                        <div class="card-actions">
-                            <button data-action="start" data-id="\${escapeHtml(project.id)}" \${startDisabled ? 'disabled' : ''}>▶ Start</button>
-                            <button class="danger" data-action="stop" data-id="\${escapeHtml(project.id)}" \${stopDisabled ? 'disabled' : ''}>■ Stop</button>
-                            \${url ? '<button class="secondary" data-action="openUrl" data-id="' + escapeHtml(project.id) + '">Open URL</button>' : ''}
-                        </div>
-                    </article>
-                \`;
-            }).join('');
-
-            renderSummary();
-        }
-
-        function renderLogs() {
-            const list = $('logList');
-            const shouldScroll = $('autoScroll').checked;
-
-            if (logs.length === 0) {
-                list.innerHTML = '<div class="log-empty">No runtime logs yet.</div>';
-                return;
-            }
-
-            list.innerHTML = logs.map(log => {
-                const time = new Date(log.timestamp).toLocaleTimeString();
-
-                const streamClass = log.stream === 'stderr'
-                    ? 'log-stderr'
-                    : log.stream === 'system'
-                        ? 'log-system'
-                        : '';
-
-                return \`
-                    <div class="log-entry">
-                        <span class="log-time">\${escapeHtml(time)}</span>
-                        <span class="log-project">\${escapeHtml(log.projectName)}</span>
-                        <span class="\${streamClass}">\${escapeHtml(log.message)}</span>
-                    </div>
-                \`;
-            }).join('');
-
-            if (shouldScroll) {
-                list.scrollTop = list.scrollHeight;
-            }
-        }
-
-        $('runtimeGrid').addEventListener('click', event => {
-            const button = event.target.closest('button[data-action]');
-
-            if (!button || button.disabled) {
-                return;
-            }
-
-            const action = button.dataset.action;
-            const projectId = button.dataset.id;
-
-            if (action && projectId) {
-                send(action, projectId);
-            }
+    private getHtml(webview: vscode.Webview): string {
+        const mediaRoot = vscode.Uri.joinPath(
+            this.context.extensionUri,
+            'media',
+            'dashboard'
+        );
+
+        const asset = (name: string): string =>
+            webview
+                .asWebviewUri(vscode.Uri.joinPath(mediaRoot, name))
+                .toString();
+
+        return renderWebviewHtml({
+            title: 'Codebase Atlas Runtime Dashboard',
+            cspSource: webview.cspSource,
+            nonce: createNonce(),
+            styleUri: asset('dashboard.css'),
+            scriptUri: asset('dashboard.js'),
+            body: getDashboardBody()
         });
-
-        $('startAll').addEventListener('click', () => send('startAll'));
-
-        $('stopAll').addEventListener('click', () => {
-            if (stopAllInProgress) {
-                return;
-            }
-
-            stopAllInProgress = true;
-            $('stopAll').disabled = true;
-            $('stopAll').textContent = 'Stopping...';
-
-            renderCards();
-            send('stopAll');
-        });
-
-        $('refresh').addEventListener('click', () => send('refresh'));
-        $('clearLogs').addEventListener('click', () => send('clearLogs'));
-        $('showLogs').addEventListener('click', () => send('showLogs'));
-
-        window.addEventListener('message', event => {
-            const message = event.data;
-
-            switch (message.type) {
-                case 'initialData':
-                    projects = message.projects ?? [];
-                    processes = message.processes ?? [];
-                    logs = message.logs ?? [];
-
-                    $('workspace').textContent =
-                        message.workspaceName ?? 'Workspace';
-
-                    $('notice').hidden = true;
-                    renderCards();
-                    renderLogs();
-                    break;
-
-                case 'processes':
-                    processes = message.processes ?? processes;
-                    renderCards();
-                    break;
-
-                case 'status':
-                    renderCards();
-                    break;
-
-                case 'log':
-                    if (message.log) {
-                        logs.push(message.log);
-
-                        if (logs.length > 1000) {
-                            logs.splice(0, logs.length - 1000);
-                        }
-                    }
-
-                    renderLogs();
-                    break;
-
-                case 'clearLogs':
-                    logs = [];
-                    renderLogs();
-                    break;
-
-                case 'operationStarted':
-                    if (message.operation === 'stopAll') {
-                        stopAllInProgress = true;
-                        $('stopAll').disabled = true;
-                        $('stopAll').textContent = 'Stopping...';
-                        renderCards();
-                    }
-                    break;
-
-                case 'operationFinished':
-                    if (message.operation === 'stopAll') {
-                        stopAllInProgress = false;
-                        $('stopAll').textContent = '■ Stop All';
-                        renderCards();
-                    }
-                    break;
-
-                case 'stopAllResult':
-                    $('notice').hidden = false;
-                    $('notice').textContent =
-                        'Stop All: ' + message.succeeded + ' succeeded, ' +
-                        message.failed + ' failed. See Runtime Logs for details.';
-                    break;
-
-                case 'operationError':
-                    $('notice').hidden = false;
-                    $('notice').textContent = message.message;
-                    break;
-            }
-        });
-
-        vscode.postMessage({ type: 'refresh' });
-    })();
-    </script>
-</body>
-</html>`;
     }
-}
 
-function getNonce(): string {
-    const chars =
-        'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+    // --------------------------------------------------
+    // Dashboard actions added in 0.0.8
+    // --------------------------------------------------
 
-    let result = '';
+    private async restartRuntime(projectId?: string): Promise<void> {
+        if (!projectId) {
+            throw new Error('No project was selected.');
+        }
 
-    for (let i = 0; i < 32; i++) {
-        result += chars.charAt(
-            Math.floor(Math.random() * chars.length)
+        const current = this.processManager.getProcess(projectId);
+        const name =
+            this.projects.find(item => item.id === projectId)?.name ??
+            projectId;
+
+        if (
+            current &&
+            current.status !== 'stopped' &&
+            current.status !== 'detected'
+        ) {
+            this.appendSystemLog(name, 'Restarting runtime.');
+            await this.stopRuntime(projectId);
+        }
+
+        this.restartCounts.set(
+            projectId,
+            (this.restartCounts.get(projectId) ?? 0) + 1
+        );
+
+        await this.startRuntime(projectId);
+    }
+
+    private async revealFolder(projectId?: string): Promise<void> {
+        const project = this.projects.find(item => item.id === projectId);
+
+        if (!project) {
+            throw new Error('Project not found. Refresh and try again.');
+        }
+
+        await vscode.commands.executeCommand(
+            'revealFileInOS',
+            vscode.Uri.file(project.directory)
         );
     }
 
-    return result;
+    private async copyCommand(projectId?: string): Promise<void> {
+        const project = this.projects.find(item => item.id === projectId);
+
+        if (!project) {
+            throw new Error('Project not found. Refresh and try again.');
+        }
+
+        await vscode.env.clipboard.writeText(
+            `cd "${project.startCommand.cwd}" && ${formatCommandLine(project.startCommand)}`
+        );
+
+        this.postMessage({
+            type: 'toast',
+            text: 'Command copied to the clipboard.'
+        });
+    }
+
+    private async saveLogs(
+        text?: string,
+        suggestedName?: string
+    ): Promise<void> {
+        if (!text || text.length > 32 * 1024 * 1024) {
+            return;
+        }
+
+        const folder = vscode.workspace.workspaceFolders?.[0]?.uri;
+        const safeName = (suggestedName ?? 'runtime-logs')
+            .replace(/[^\w.-]+/g, '-')
+            .slice(0, 60);
+
+        const target = await vscode.window.showSaveDialog({
+            defaultUri: folder
+                ? vscode.Uri.joinPath(folder, `${safeName}.log`)
+                : undefined,
+            filters: { 'Log files': ['log', 'txt'] },
+            saveLabel: 'Save logs'
+        });
+
+        if (!target) {
+            return;
+        }
+
+        await vscode.workspace.fs.writeFile(
+            target,
+            Buffer.from(text, 'utf8')
+        );
+
+        this.postMessage({ type: 'toast', text: 'Logs saved.' });
+    }
+
+    private readConfiguredRuntimes(workspaceRoot: string): RuntimeProject[] {
+        const raw = vscode.workspace
+            .getConfiguration('codebase-atlas')
+            .get<unknown>('runtime.customRuntimes');
+
+        if (!Array.isArray(raw) || raw.length === 0) {
+            return [];
+        }
+
+        // Starting a configured command runs code from the workspace, so it
+        // is only honoured in a trusted workspace.
+        if (!vscode.workspace.isTrusted) {
+            if (!this.warnedUntrusted) {
+                this.warnedUntrusted = true;
+                this.appendSystemLog(
+                    'Codebase Atlas',
+                    'Custom runtimes are ignored until you trust this workspace.'
+                );
+            }
+
+            return [];
+        }
+
+        const { projects, problems } = createConfiguredRuntimes(
+            workspaceRoot,
+            raw
+        );
+
+        for (const problem of problems) {
+            this.appendSystemLog(
+                'Codebase Atlas',
+                `Custom runtime ignored: ${problem}`
+            );
+        }
+
+        return projects;
+    }
+
+    private portOf(url: string): number | undefined {
+        try {
+            const port = Number(new URL(url).port);
+
+            return Number.isInteger(port) && port > 0 ? port : undefined;
+        } catch {
+            return undefined;
+        }
+    }
+
+    /** Coalesce bursts of output into one message every few milliseconds. */
+    private queueLog(log: DashboardLog): void {
+        if (!this.panel) {
+            return;
+        }
+
+        this.pendingLogs.push(log);
+
+        if (this.logFlushTimer) {
+            return;
+        }
+
+        this.logFlushTimer = setTimeout(() => {
+            this.logFlushTimer = undefined;
+
+            const logs = this.pendingLogs;
+            this.pendingLogs = [];
+
+            if (logs.length > 0) {
+                this.postMessage({ type: 'logs', logs });
+            }
+        }, 60);
+    }
 }
