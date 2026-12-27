@@ -2,7 +2,7 @@
   "name": "codebase-atlas",
   "displayName": "Codebase Atlas",
   "description": "Understand, navigate and operate any codebase: technologies, dependencies, APIs and architecture",
-  "version": "0.0.8",
+  "version": "0.0.7",
   "publisher": "RajYash0",
   "icon": "media/icon.png",
   "keywords": [
