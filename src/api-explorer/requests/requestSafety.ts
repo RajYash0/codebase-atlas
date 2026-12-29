@@ -26,6 +26,19 @@ export function isSensitiveHeader(name: string): boolean {
     );
 }
 
+function isIpv4Loopback(host: string): boolean {
+    const parts = host.split(".");
+
+    return (
+        parts.length === 4 &&
+        parts[0] === "127" &&
+        parts.slice(1).every((part) => {
+            const octet = Number(part);
+            return /^\d{1,3}$/.test(part) && octet <= 255;
+        })
+    );
+}
+
 /** Returns a copy of the headers with credential values replaced. */
 export function redactHeaders(
     headers: ReadonlyArray<readonly [string, string]>,
@@ -39,13 +52,24 @@ export function redactHeaders(
 /** True for loopback targets such as localhost and 127.0.0.1. */
 export function isLoopbackHost(hostname: string): boolean {
     const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    const mappedIpv4 = host.startsWith("::ffff:")
+        ? host.slice("::ffff:".length)
+        : "";
+    const mappedHex = mappedIpv4.split(":");
+    const mappedIpv4Loopback = (
+        mappedHex.length === 2 &&
+        mappedHex.every((part) => /^[0-9a-f]{1,4}$/.test(part)) &&
+        (Number.parseInt(mappedHex[0], 16) & 0xff00) === 0x7f00
+    );
 
     return (
         host === "localhost" ||
         host.endsWith(".localhost") ||
         host === "::1" ||
         host === "0.0.0.0" ||
-        /^127(?:\.\d{1,3}){3}$/.test(host)
+        isIpv4Loopback(host) ||
+        isIpv4Loopback(mappedIpv4) ||
+        mappedIpv4Loopback
     );
 }
 

@@ -34,11 +34,27 @@ suite("requestSafety", () => {
     });
 
     test("identifies loopback hosts", () => {
-        for (const host of ["localhost", "api.localhost", "127.0.0.1", "127.1.2.3", "[::1]", "::1"]) {
+        for (const host of [
+            "localhost",
+            "api.localhost",
+            "127.0.0.1",
+            "127.1.2.3",
+            "[::1]",
+            "::1",
+            "[::ffff:127.0.0.1]",
+            "::ffff:127.1.2.3",
+            "::ffff:7f00:1",
+        ]) {
             assert.equal(isLoopbackHost(host), true, host);
         }
 
-        for (const host of ["example.com", "192.168.1.5", "10.0.0.1", "localhost.evil.com"]) {
+        for (const host of [
+            "example.com",
+            "192.168.1.5",
+            "10.0.0.1",
+            "127.999.999.999",
+            "localhost.evil.com",
+        ]) {
             assert.equal(isLoopbackHost(host), false, host);
         }
     });
