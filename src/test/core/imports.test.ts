@@ -71,3 +71,23 @@ suite("Import graph", () => {
         assert.deepEqual(await edges({ "a.ts": "import './a'" }), []);
     });
 });
+
+suite("JS imports with .js specifiers", () => {
+    test("resolves to TypeScript sources, preferring an exact file", async () => {
+        const result = await new AnalysisEngine(createDefaultRegistry()).analyze({
+            fileSystem: createMemoryFileSystem({
+                "src/main.ts": "import './a.js';\nimport './view.jsx';\nimport './real.js';",
+                "src/a.ts": "",
+                "src/view.tsx": "",
+                "src/real.js": "",
+                "src/real.ts": "",
+            }),
+            include: { dependencies: false, imports: true, api: false },
+        });
+
+        assert.deepEqual(
+            result.imports.map(edge => edge.target).sort(),
+            ["src/a.ts", "src/real.js", "src/view.tsx"],
+        );
+    });
+});
