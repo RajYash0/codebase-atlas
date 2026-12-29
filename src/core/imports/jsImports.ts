@@ -9,6 +9,19 @@ const IMPORT_PATTERN =
 
 const JS_EXTENSIONS = new Set([".js", ".jsx", ".ts", ".tsx"]);
 
+/**
+ * TypeScript projects using Node ES modules write "./a.js" for a file that is
+ * "a.ts" on disk. These are tried only after the exact path.
+ */
+function typeScriptSources(file: string): string[] {
+    if (file.endsWith(".js")) {
+        const stem = file.slice(0, -3);
+        return [`${stem}.ts`, `${stem}.tsx`];
+    }
+
+    return file.endsWith(".jsx") ? [`${file.slice(0, -4)}.tsx`] : [];
+}
+
 export const jsImportAnalyzer: ImportAnalyzer = {
     id: "js-imports",
     displayName: "JavaScript / TypeScript relative imports",
@@ -60,6 +73,7 @@ export const jsImportAnalyzer: ImportAnalyzer = {
 
                 const candidates = [
                     resolvedBase,
+                    ...typeScriptSources(resolvedBase),
                     ...SOURCE_EXTENSIONS.map(extension => `${resolvedBase}${extension}`),
                     ...SOURCE_EXTENSIONS.map(extension => `${resolvedBase}/index${extension}`),
                 ];
